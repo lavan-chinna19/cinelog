@@ -2,7 +2,7 @@
 import { useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { ArrowDownUp, BookOpen, CalendarDays, ChevronLeft, ChevronRight, Film, LayoutGrid, List, Pencil, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
-import { calendarMonth, filterByMedia, filterByRange, formatDate, groupByMonth, inMonth, MONTHS, type DiaryEntry, type MediaFilter, type Range } from '@cinelog/shared';
+import { calendarMonth, filterByMedia, filterByRange, formatDate, groupByMonth, inMonth, MONTHS, sortDiary, UNDATED_KEY, type DiaryEntry, type MediaFilter, type Range } from '@cinelog/shared';
 import { getApi } from '@/lib/api';
 import { useAsync } from '@/lib/useAsync';
 import { QuickAddModal } from '@/components/movies/QuickAddModal';
@@ -39,11 +39,12 @@ export default function DiaryPage() {
     if (scope === 'custom') r = r.filter((e) => inMonth(e.watched_on, year, month));
     else r = filterByRange(r, scope);
     if (search.trim()) r = r.filter((e) => e.title.toLowerCase().includes(search.trim().toLowerCase()));
-    return asc ? [...r].reverse() : r; // data is sorted newest first
+    // dated entries by date (newest / oldest first), then the undated ones (newest logged first)
+    return sortDiary(r, asc);
   }, [data, media, scope, month, year, search, asc]);
 
   const years = useMemo(() => {
-    const ys = new Set((data ?? []).map((e) => Number(e.watched_on.slice(0, 4)))); ys.add(now.getFullYear());
+    const ys = new Set((data ?? []).flatMap((e) => (e.watched_on ? [Number(e.watched_on.slice(0, 4))] : []))); ys.add(now.getFullYear());
     return [...ys].sort((a, b) => b - a);
   }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -113,6 +114,7 @@ export default function DiaryPage() {
           {groupByMonth(shown).map((g) => (
             <section key={g.key}>
               <h3 className="mb-3 font-heading text-sm font-semibold uppercase tracking-widest text-lavender">{g.label} · {g.items.length}</h3>
+              {g.key === UNDATED_KEY && <p className="-mt-2 mb-3 text-xs text-ink-muted">Logged without a watch date — newest logged first. Edit an entry to add one.</p>}
               <ol className="relative space-y-3 border-l border-line pl-5">
                 {g.items.map((e) => (
                   <li key={e.id} className="relative">
@@ -121,7 +123,7 @@ export default function DiaryPage() {
                       <Poster path={e.poster_path} title={e.title} size="w154" className="w-14 shrink-0" />
                       <div className="min-w-0 flex-1">
                         <p className="font-medium">{e.title} <SeriesBadge mediaType={e.media_type} /></p>
-                        <p className="text-xs text-ink-muted">{formatDate(e.watched_on)}</p>
+                        <p className={clsx('text-xs text-ink-muted', !e.watched_on && 'italic')}>{formatDate(e.watched_on)}</p>
                         {e.rating ? <StarRating value={e.rating} size={13} /> : null}
                         {e.note && <p className="mt-1 line-clamp-2 text-xs italic text-ink-muted">“{e.note}”</p>}
                       </div>
@@ -142,7 +144,7 @@ export default function DiaryPage() {
             <div className="flex flex-col gap-5 sm:flex-row">
               <Poster path={open.poster_path} title={open.title} size="w500" className="w-40 shrink-0 self-center sm:self-start" />
               <div className="flex-1 space-y-3">
-                <p className="text-sm text-ink-muted">{open.media_type === 'tv' ? <><SeriesBadge mediaType="tv" /> </> : null}Watched on <span className="text-ink">{formatDate(open.watched_on)}</span>{views > 1 && <> · seen {views}×</>}</p>
+                <p className="text-sm text-ink-muted">{open.media_type === 'tv' ? <><SeriesBadge mediaType="tv" /> </> : null}{open.watched_on ? <>Watched on <span className="text-ink">{formatDate(open.watched_on)}</span></> : <span className="italic">No watch date</span>}{views > 1 && <> · seen {views}×</>}</p>
                 <StarRating value={open.rating} size={22} />
                 {open.movie?.genres?.length ? <div className="flex flex-wrap gap-1.5">{open.movie.genres.map((g) => <Badge key={g}>{g}</Badge>)}</div> : null}
                 {open.recommender && <Badge tone="lavender">Recommended by @{open.recommender.username}</Badge>}

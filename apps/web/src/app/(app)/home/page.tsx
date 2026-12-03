@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { BookOpen, Bookmark, CalendarDays, Gift, Plus, Sparkles, Users } from 'lucide-react';
-import { filterByRange, releaseYear, timeAgo, titleKey } from '@cinelog/shared';
+import { filterByRange, NO_DATE_LABEL, releaseYear, timeAgo, titleKey } from '@cinelog/shared';
 import { getApi } from '@/lib/api';
 import { useAsync } from '@/lib/useAsync';
 import { useSession } from '@/components/SessionProvider';
@@ -91,7 +91,7 @@ export default function HomePage() {
       <Section title="Recently watched" href="/diary">
         {core.loading ? <PosterGridSkeleton count={6} /> : h.length === 0
           ? <EmptyState icon={<BookOpen className="h-7 w-7" />} title="Your diary is empty" body="Log a movie you've watched and it lands here with the date." action={<Button onClick={() => setQuickAdd(true)}>Log a movie</Button>} />
-          : <PosterGrid>{h.slice(0, 6).map((e) => <MovieCard key={e.id} title={e.title} poster={e.poster_path} date={e.watched_on} rating={e.rating} href={movieHref(e.tmdb_id, e.media_type)} mediaType={e.media_type} />)}</PosterGrid>}
+          : <PosterGrid>{h.slice(0, 6).map((e) => <MovieCard key={e.id} title={e.title} poster={e.poster_path} date={e.watched_on ?? NO_DATE_LABEL} rating={e.rating} href={movieHref(e.tmdb_id, e.media_type)} mediaType={e.media_type} />)}</PosterGrid>}
       </Section>
 
       <Section title="Recently added to your watchlist" href="/watchlist">

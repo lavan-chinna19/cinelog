@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, RefreshControl, View } from 'react-native';
-import { calendarMonth, colors, filterByMedia, filterByRange, formatDate, groupByMonth, inMonth, MONTHS, titleHref, type DiaryEntry, type MediaFilter, type Range } from '@cinelog/shared';
+import { calendarMonth, colors, filterByMedia, filterByRange, formatDate, groupByMonth, inMonth, MONTHS, sortDiary, titleHref, UNDATED_KEY, type DiaryEntry, type MediaFilter, type Range } from '@cinelog/shared';
 import { api } from '@/lib/supabase';
 import { useAsync } from '@/lib/hooks';
 import { QuickAddSheet, WatchedSheet } from '@/components/movies';
@@ -31,7 +31,8 @@ export default function Diary() {
     let r = filterByMedia(data ?? [], media, (e) => e.media_type);
     r = scope === 'custom' ? r.filter((e) => inMonth(e.watched_on, ym.y, ym.m + 1)) : filterByRange(r, scope);
     if (search.trim()) r = r.filter((e) => e.title.toLowerCase().includes(search.trim().toLowerCase()));
-    return asc ? [...r].reverse() : r;
+    // dated entries by date (newest / oldest first), then the undated ones (newest logged first)
+    return sortDiary(r, asc);
   }, [data, media, scope, ym, search, asc]);
 
   const shiftMonth = (d: number) => setYm(({ y, m }) => { const n = new Date(y, m + d, 1); return { y: n.getFullYear(), m: n.getMonth() }; });
@@ -89,6 +90,7 @@ export default function Diary() {
         renderItem={({ item: g }) => (
           <View style={{ marginBottom: 18, gap: 10 }}>
             <T v="small" style={{ color: colors.lavender, letterSpacing: 1.2, fontFamily: 'Inter_600SemiBold' }}>{g.label.toUpperCase()} · {g.items.length}</T>
+            {g.key === UNDATED_KEY ? <T v="small" style={{ marginTop: -6 }}>Logged without a watch date. Edit an entry to add one.</T> : null}
             {g.items.map((e) => (
               <Pressable key={e.id} onPress={() => setOpen(e)}>
                 <Card style={{ flexDirection: 'row', gap: 12, padding: 10 }}>
@@ -96,7 +98,7 @@ export default function Diary() {
                   <View style={{ flex: 1, gap: 3 }}>
                     <T style={{ fontFamily: 'Inter_600SemiBold' }} numberOfLines={1}>{e.title}</T>
                     {e.media_type === 'tv' ? <Badge text="Series" tone="amber" /> : null}
-                    <T v="small">{formatDate(e.watched_on)}</T>
+                    <T v="small" style={e.watched_on ? undefined : { fontStyle: 'italic' }}>{formatDate(e.watched_on)}</T>
                     {e.rating ? <Stars value={e.rating} size={12} /> : null}
                     {e.note ? <T v="small" numberOfLines={2} style={{ fontStyle: 'italic' }}>“{e.note}”</T> : null}
                   </View>
@@ -112,7 +114,7 @@ export default function Diary() {
             <Poster path={open.poster_path} size="w342" width={100} />
             <View style={{ flex: 1, gap: 6 }}>
               {open.media_type === 'tv' ? <Badge text="Series" tone="amber" /> : null}
-              <T v="muted">Watched {formatDate(open.watched_on)}</T>
+              <T v="muted" style={open.watched_on ? undefined : { fontStyle: 'italic' }}>{open.watched_on ? `Watched ${formatDate(open.watched_on)}` : 'No watch date'}</T>
               <Stars value={open.rating} size={20} />
               {(data ?? []).filter((x) => x.movie_id === open.movie_id).length > 1 && <Badge text={`Seen ${(data ?? []).filter((x) => x.movie_id === open.movie_id).length}×`} tone="amber" />}
               {open.recommender && <Badge text={`Recommended by @${open.recommender.username}`} tone="lavender" />}

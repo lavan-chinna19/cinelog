@@ -4,7 +4,7 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Alert, Linking, Pressable, ScrollView, View } from 'react-native';
 import {
-  backdropUrl, colors, formatDate, formatRating, formatTmdbScore, posterUrl, releaseYear, rentOrBuy, resolveWikipediaUrl, seasonsLabel, seriesStatusLabel,
+  backdropUrl, colors, formatDate, lastWatchedOn, formatRating, formatTmdbScore, posterUrl, releaseYear, rentOrBuy, resolveWikipediaUrl, seasonsLabel, seriesStatusLabel,
   type BlogPost, type MediaType, type MovieDetails, type SeasonSummary, type WatchProvider, type WatchProviders,
 } from '@cinelog/shared';
 import { api } from '@/lib/supabase';
@@ -164,7 +164,7 @@ export function TitleScreen({ mediaType }: { mediaType: MediaType }) {
         {m && (m.watchlist || m.diary.length > 0) ? (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
             {m.watchlist ? <Badge text="✓ In your watchlist" tone="amber" /> : null}
-            {m.diary.length ? <Badge text={`Watched ${m.diary.length}× · last ${formatDate(m.diary[0].watched_on)}`} tone="success" /> : null}
+            {m.diary.length ? <Badge text={`Watched ${m.diary.length}×${lastWatchedOn(m.diary) ? ` · last ${formatDate(lastWatchedOn(m.diary))}` : ''}`} tone="success" /> : null}
             {lastRated ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}><Stars value={lastRated.rating} size={12} /><T v="small">{formatRating(lastRated.rating)}</T></View> : null}
           </View>
         ) : null}

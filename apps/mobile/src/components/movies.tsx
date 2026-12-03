@@ -90,36 +90,69 @@ export function MovieSearch({ renderAction, onSelect, autoFocus = true, hint = t
   );
 }
 
-export interface WatchedValues { watched_on: string; rating: number | null; note: string }
+/** `watched_on: null` = logged without a date ("No date"). */
+export interface WatchedValues { watched_on: string | null; rating: number | null; note: string }
 
-/** Date / rating / note sheet used for mark-watched, log, rewatch and edit. */
+const ISO = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Date / rating / note sheet used for mark-watched, log, rewatch and edit. The date is optional. */
 export function WatchedSheet({ visible, onClose, title, initial, submitLabel = 'Save', onSubmit }: {
   visible: boolean; onClose: () => void; title: string; initial?: Partial<WatchedValues>; submitLabel?: string; onSubmit: (v: WatchedValues) => Promise<void>;
 }) {
   const [v, setV] = useState<WatchedValues>({ watched_on: todayISO(), rating: null, note: '' });
+  // last date shown, so turning "No date" off again restores it
+  const [lastDate, setLastDate] = useState(todayISO());
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { if (visible) { setV({ watched_on: initial?.watched_on ?? todayISO(), rating: initial?.rating ?? null, note: initial?.note ?? '' }); setErr(null); } }, [visible]); // eslint-disable-line
-  const shift = (days: number) => { const d = parseISODate(v.watched_on); d.setDate(d.getDate() + days); const iso = toISODate(d); if (iso <= todayISO()) setV({ ...v, watched_on: iso }); };
+  useEffect(() => {
+    if (visible) {
+      // initial.watched_on: undefined → today (new log); null → the entry has no date (edit)
+      const date = initial?.watched_on === undefined ? todayISO() : initial.watched_on;
+      setV({ watched_on: date, rating: initial?.rating ?? null, note: initial?.note ?? '' });
+      setLastDate(date ?? todayISO()); setErr(null);
+    }
+  }, [visible]); // eslint-disable-line
+  const noDate = v.watched_on === null;
+  const date = v.watched_on ?? '';
+  const setNoDate = (on: boolean) => {
+    if (on) { if (v.watched_on && ISO.test(v.watched_on)) setLastDate(v.watched_on); setV({ ...v, watched_on: null }); }
+    else setV({ ...v, watched_on: lastDate });
+  };
+  const shift = (days: number) => {
+    const base = ISO.test(date) ? date : lastDate;
+    const d = parseISODate(base); d.setDate(d.getDate() + days); const iso = toISODate(d);
+    if (iso <= todayISO()) setV({ ...v, watched_on: iso });
+  };
   async function submit() {
     const e = validateNote(v.note); if (e) return setErr(e);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(v.watched_on)) return setErr('Use the format YYYY-MM-DD');
-    if (v.watched_on > todayISO()) return setErr('The date can’t be in the future');
+    const watched_on = v.watched_on?.trim() ? v.watched_on.trim() : null; // an emptied field = "No date"
+    if (watched_on && !ISO.test(watched_on)) return setErr('Use the format YYYY-MM-DD, or choose “No date”');
+    if (watched_on && watched_on > todayISO()) return setErr('The date can’t be in the future');
     setBusy(true); setErr(null);
-    try { await onSubmit(v); onClose(); } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+    try { await onSubmit({ ...v, watched_on }); onClose(); } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
   }
   return (
     <Sheet visible={visible} onClose={onClose} title={title}>
-      <T v="muted">Watched on</T>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-        <Button small variant="secondary" icon="chevron-back" onPress={() => shift(-1)} />
-        <View style={{ flex: 1 }}><Field value={v.watched_on} onChangeText={(s) => setV({ ...v, watched_on: s })} keyboardType="numbers-and-punctuation" maxLength={10} style={{ textAlign: 'center' }} /></View>
-        <Button small variant="secondary" icon="chevron-forward" onPress={() => shift(1)} disabled={v.watched_on >= todayISO()} />
-      </View>
-      <View style={{ flexDirection: 'row', gap: 8 }}>
-        <Button small variant={v.watched_on === todayISO() ? 'lavender' : 'ghost'} title="Today" onPress={() => setV({ ...v, watched_on: todayISO() })} />
+      <T v="muted">Watched on <T v="small">(optional)</T></T>
+      {noDate ? (
+        <Pressable onPress={() => setNoDate(false)} accessibilityRole="button" accessibilityLabel="Add a watched date"
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: colors.border, borderStyle: 'dashed', borderRadius: 12, paddingVertical: 12, paddingHorizontal: 14 }}>
+          <Ionicons name="calendar-clear-outline" size={18} color={colors.textMuted} />
+          <T style={{ flex: 1, color: colors.textMuted, fontStyle: 'italic' }}>No date</T>
+          <T v="small" style={{ color: colors.amber }}>Add a date</T>
+        </Pressable>
+      ) : (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <Button small variant="secondary" icon="chevron-back" onPress={() => shift(-1)} />
+          <View style={{ flex: 1 }}><Field value={date} onChangeText={(s) => setV({ ...v, watched_on: s })} placeholder="YYYY-MM-DD" keyboardType="numbers-and-punctuation" maxLength={10} style={{ textAlign: 'center' }} /></View>
+          <Button small variant="secondary" icon="chevron-forward" onPress={() => shift(1)} disabled={date >= todayISO()} />
+        </View>
+      )}
+      <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+        <Button small variant={date === todayISO() ? 'lavender' : 'ghost'} title="Today" onPress={() => setV({ ...v, watched_on: todayISO() })} />
         <Button small variant="ghost" title="Yesterday" onPress={() => { const d = new Date(); d.setDate(d.getDate() - 1); setV({ ...v, watched_on: toISODate(d) }); }} />
-        <T v="small" style={{ alignSelf: 'center', marginLeft: 'auto' }}>{/^\d{4}-\d{2}-\d{2}$/.test(v.watched_on) ? formatDate(v.watched_on) : ''}</T>
+        <Button small variant={noDate ? 'lavender' : 'ghost'} title="No date" icon={noDate ? 'checkmark' : undefined} onPress={() => setNoDate(!noDate)} />
+        <T v="small" style={{ alignSelf: 'center', marginLeft: 'auto' }}>{ISO.test(date) ? formatDate(date) : ''}</T>
       </View>
       <T v="muted">Your rating <T v="small">(tap the left half of a star for ½)</T></T>
       <Stars value={v.rating} onChange={(r) => setV({ ...v, rating: r })} size={32} showValue />

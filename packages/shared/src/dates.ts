@@ -23,21 +23,31 @@ export function rangeStart(range: Range, now = new Date()): Date | null {
   return null;
 }
 
-export function inRange(isoDate: string, range: Range, now = new Date()): boolean {
+/**
+ * Is a diary date inside the range? An undated entry (null) belongs only to 'all':
+ * it counts toward all-time totals but never toward a week / month / year.
+ */
+export function inRange(isoDate: string | null | undefined, range: Range, now = new Date()): boolean {
   const start = rangeStart(range, now);
   if (!start) return true;
+  if (!isoDate) return false;
   const d = parseISODate(isoDate);
   const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   return d >= start && d < end;
 }
 
-export function inMonth(isoDate: string, year: number, month1to12: number): boolean {
-  return isoDate.startsWith(`${year}-${pad(month1to12)}`);
+export function inMonth(isoDate: string | null | undefined, year: number, month1to12: number): boolean {
+  return !!isoDate && isoDate.startsWith(`${year}-${pad(month1to12)}`);
 }
 
 export const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
-export function formatDate(iso: string): string {
+/** Label shown for a diary entry logged without a watched date. */
+export const NO_DATE_LABEL = 'No date';
+
+/** "3 Nov 2026"; an empty / null date (undated diary entry) reads "No date". */
+export function formatDate(iso: string | null | undefined): string {
+  if (!iso) return NO_DATE_LABEL;
   const d = parseISODate(iso);
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 }

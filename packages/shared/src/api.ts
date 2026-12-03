@@ -28,7 +28,21 @@ function friendly(msg: string): string {
   if (/duplicate key.*username/i.test(msg)) return 'That username is taken.';
   if (/JWT|not authenticated/i.test(msg)) return 'Your session expired. Please log in again.';
   if (/only message friends/i.test(msg)) return 'You can only message friends.';
+  if (/watched_on_check/i.test(msg)) return 'The watched date can’t be in the future.';
   return msg;
+}
+
+/** Options for logging / editing a diary entry. `watched_on: null` = "No date". */
+export interface WatchOpts { watched_on?: string | null; rating?: number | null; note?: string | null }
+
+/**
+ * RPC date argument: omitted → leave the param out so the RPC default (today) applies;
+ * null → send null explicitly (stored undated); a date → that date (must not be in the future).
+ */
+export function dateParam(watchedOn: string | null | undefined): { p_watched_on?: string | null } {
+  if (watchedOn === undefined) return {};
+  if (watchedOn !== null && !/^\d{4}-\d{2}-\d{2}$/.test(watchedOn)) throw new ApiError('Use the date format YYYY-MM-DD.');
+  return { p_watched_on: watchedOn };
 }
 
 /** null/undefined → null; otherwise must be 0.5–5 in half steps. */
@@ -201,11 +215,12 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
       return tmdb.full(tmdbId, mediaType, 'IN');
     },
     /** The signed-in user's relationship to a title: watchlist entry + diary entries. */
-    async myStatus(tmdbId: number, mediaType: MediaType = 'movie'): Promise<{ watchlist: { id: string; status: WatchlistStatus } | null; diary: { id: string; watched_on: string; rating: number | null }[] }> {
+    async myStatus(tmdbId: number, mediaType: MediaType = 'movie'): Promise<{ watchlist: { id: string; status: WatchlistStatus } | null; diary: { id: string; watched_on: string | null; rating: number | null }[] }> {
       const me = await uid();
       const [m, d] = await Promise.all([
         supabase.from('movies').select('id').eq('tmdb_id', tmdbId).eq('media_type', mediaType).maybeSingle(),
-        supabase.from('watch_history').select('id, watched_on, rating').eq('user_id', me).eq('tmdb_id', tmdbId).eq('media_type', mediaType).order('watched_on', { ascending: false }),
+        supabase.from('watch_history').select('id, watched_on, rating').eq('user_id', me).eq('tmdb_id', tmdbId).eq('media_type', mediaType)
+          .order('watched_on', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }),
       ]);
       const movieRow = unwrap(m) as { id: string } | null;
       const wl = movieRow
@@ -256,10 +271,13 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
       unwrap(await supabase.from('watchlist').update({ status }).eq('id', id));
     },
     async remove(id: string) { unwrap(await supabase.from('watchlist').delete().eq('id', id)); },
-    /** Moves the entry into the diary (atomic RPC); date defaults to today. */
-    async markWatched(id: string, opts: { watched_on?: string; rating?: number | null; note?: string | null } = {}): Promise<string> {
+    /**
+     * Moves the entry into the diary (atomic RPC). `watched_on`: a date, `null` for "No date",
+     * or omitted for today (the RPC's default).
+     */
+    async markWatched(id: string, opts: WatchOpts = {}): Promise<string> {
       return unwrap(await supabase.rpc('mark_as_watched', {
-        p_watchlist_id: id, p_watched_on: opts.watched_on ?? null, p_rating: checkRating(opts.rating), p_note: opts.note ?? null,
+        p_watchlist_id: id, ...dateParam(opts.watched_on), p_rating: checkRating(opts.rating), p_note: opts.note ?? null,
       })) as string;
     },
   };
@@ -277,7 +295,8 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
       if (opts.search?.trim()) q = q.ilike('title', `%${opts.search.trim().replace(/[%_]/g, '')}%`);
       if (opts.from) q = q.gte('watched_on', opts.from);
       if (opts.to) q = q.lte('watched_on', opts.to);
-      const rows = unwrap(await q.order('watched_on', { ascending: !!opts.ascending }).order('created_at', { ascending: !!opts.ascending })
+      // undated entries (watched_on null) always come after the dated ones, newest logged first
+      const rows = unwrap(await q.order('watched_on', { ascending: !!opts.ascending, nullsFirst: false }).order('created_at', { ascending: !!opts.ascending })
         .range(page * size, page * size + size)) as unknown as DiaryEntry[];
       return { items: numRatings(rows.slice(0, size)), page, hasMore: rows.length > size };
     },
@@ -287,23 +306,25 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
       const out: DiaryEntry[] = [];
       for (let from = 0; ; from += 1000) {
         const rows = unwrap(await supabase.from('watch_history').select(DIARY_SELECT).eq('user_id', id)
-          .order('watched_on', { ascending: false }).range(from, from + 999)) as unknown as DiaryEntry[];
+          .order('watched_on', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }).order('id')
+          .range(from, from + 999)) as unknown as DiaryEntry[];
         out.push(...numRatings(rows));
         if (rows.length < 1000) return out;
       }
     },
-    async log(m: TmdbMovie, opts: { watched_on?: string; rating?: number | null; note?: string | null } = {}) {
+    async log(m: TmdbMovie, opts: WatchOpts = {}) {
       const movieId = await movies.ensure(m);
       return unwrap(await supabase.rpc('log_watch', {
-        p_movie_id: movieId, p_watched_on: opts.watched_on ?? null, p_rating: checkRating(opts.rating), p_note: opts.note ?? null,
+        p_movie_id: movieId, ...dateParam(opts.watched_on), p_rating: checkRating(opts.rating), p_note: opts.note ?? null,
       })) as string;
     },
-    async rewatch(entry: Pick<DiaryEntry, 'movie_id'>, opts: { watched_on?: string; rating?: number | null; note?: string | null } = {}) {
+    async rewatch(entry: Pick<DiaryEntry, 'movie_id'>, opts: WatchOpts = {}) {
       return unwrap(await supabase.rpc('log_watch', {
-        p_movie_id: entry.movie_id, p_watched_on: opts.watched_on ?? null, p_rating: checkRating(opts.rating), p_note: opts.note ?? null,
+        p_movie_id: entry.movie_id, ...dateParam(opts.watched_on), p_rating: checkRating(opts.rating), p_note: opts.note ?? null,
       })) as string;
     },
-    async update(id: string, patch: { watched_on?: string; rating?: number | null; note?: string | null }) {
+    /** `watched_on: null` clears the date ("No date"). */
+    async update(id: string, patch: WatchOpts) {
       const p = 'rating' in patch ? { ...patch, rating: checkRating(patch.rating) } : patch;
       unwrap(await supabase.from('watch_history').update(p).eq('id', id));
     },
@@ -409,10 +430,10 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
       const me = await uid();
       const [hist, wl] = await Promise.all([
         supabase.from('watch_history').select('tmdb_id, media_type, title, rating, watched_on, created_at').eq('user_id', me)
-          .order('watched_on', { ascending: false }).order('created_at', { ascending: false }).limit(300),
+          .order('watched_on', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }).limit(300),
         watchlist.titleKeys(),
       ]);
-      const history = unwrap(hist) as { tmdb_id: number; media_type: MediaType | null; title: string; rating: number | null; watched_on: string; created_at: string }[];
+      const history = unwrap(hist) as { tmdb_id: number; media_type: MediaType | null; title: string; rating: number | null; watched_on: string | null; created_at: string }[];
       const exclude = new Set<string>([...history.map((h) => titleKey(h.media_type, h.tmdb_id)), ...wl]);
       const seeds = pickSeeds(history.map((h) => ({ ...h, media_type: h.media_type ?? 'movie' })), 5);
       if (seeds.length) {

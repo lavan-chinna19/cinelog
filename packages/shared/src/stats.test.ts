@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { calendarMonth, computeStats, groupByMonth, streaks } from './stats';
-import { inRange, parseISODate, rangeStart } from './dates';
+import { calendarMonth, computeStats, filterByRange, groupByMonth, lastWatchedOn, sortDiary, streaks, UNDATED_KEY } from './stats';
+import { formatDate, inMonth, inRange, parseISODate, rangeStart } from './dates';
 import { validatePassword, validateUsername } from './validation';
 import { posterUrl } from './tmdb';
-import { notificationText } from './api';
+import { dateParam, notificationText } from './api';
 
 const NOW = new Date(2026, 10, 3, 12); // Tue 3 Nov 2026
 
@@ -392,5 +392,97 @@ describe('series: stats split', () => {
     ], 'all', NOW);
     expect(s.movies).toBe(2); expect(s.series).toBe(1); expect(s.total).toBe(3);
     expect(s.minutesWatched).toBe(210);
+  });
+});
+
+describe('optional watched date (undated diary entries)', () => {
+  const withUndated = [
+    ...rows,
+    { watched_on: null, rating: 3, genres: ['Drama'], runtime: 100 },
+    { watched_on: null, rating: null, genres: ['Comedy'], runtime: 80, media_type: 'tv' as const },
+  ];
+  it('totals, genres, ratings and type split include undated entries', () => {
+    const s = computeStats(withUndated, 'all', NOW);
+    expect(s.total).toBe(10);
+    expect(s.ratedCount).toBe(8);
+    expect(s.genres[0]).toEqual({ genre: 'Drama', count: 5 });
+    expect(s.series).toBe(1); expect(s.movies).toBe(9);
+    expect(s.minutesWatched).toBe(864 + 100); // undated movie counted, undated series not
+  });
+  it('week / month / year counts and date charts skip undated entries', () => {
+    const s = computeStats(withUndated, 'all', NOW);
+    expect([s.thisWeek, s.thisMonth, s.thisYear]).toEqual([2, 3, 7]);
+    expect(s.monthly.reduce((n, m) => n + m.count, 0)).toBe(8); // all 8 dated rows fall in Dec '25–Nov '26; the 2 undated are skipped
+    expect(s.yearly).toEqual([{ label: '2025', count: 1 }, { label: '2026', count: 7 }]);
+    expect(s.daily.reduce((n, d) => n + d.count, 0)).toBe(3);
+    expect([s.longestStreak, s.currentStreak]).toEqual([4, 3]);
+    const w = computeStats(withUndated, 'week', NOW);
+    expect(w.genres.map((g) => g.genre)).toEqual(['Drama', 'Science Fiction']);
+  });
+  it('ranges and months never contain an undated entry, all-time does', () => {
+    expect(inRange(null, 'week', NOW)).toBe(false);
+    expect(inRange(null, 'year', NOW)).toBe(false);
+    expect(inRange(null, 'all', NOW)).toBe(true);
+    expect(inMonth(null, 2026, 11)).toBe(false);
+    expect(filterByRange(withUndated, 'all', NOW)).toHaveLength(10);
+    expect(streaks([null, undefined, '2026-11-03'], NOW)).toEqual({ longest: 1, current: 1 });
+  });
+  it('shows "No date" for an undated entry', () => {
+    expect(formatDate(null)).toBe('No date');
+    expect(formatDate(undefined)).toBe('No date');
+    expect(formatDate('2026-11-03')).toBe('3 Nov 2026');
+  });
+  const diary = [
+    { id: 'u-old', watched_on: null, created_at: '2026-11-01T10:00:00Z' },
+    { id: 'd1-a', watched_on: '2026-11-03', created_at: '2026-11-03T09:00:00Z' },
+    { id: 'u-new', watched_on: null, created_at: '2026-11-04T10:00:00Z' },
+    { id: 'd2', watched_on: '2026-10-01', created_at: '2026-11-05T10:00:00Z' },
+    { id: 'd1-b', watched_on: '2026-11-03', created_at: '2026-11-03T21:00:00Z' },
+  ];
+  it('sorts dated by date desc (same day → latest logged), then undated by logged time desc', () => {
+    expect(sortDiary(diary).map((e) => e.id)).toEqual(['d1-b', 'd1-a', 'd2', 'u-new', 'u-old']);
+  });
+  it('ascending flips dated entries only; undated stay last, newest logged first', () => {
+    expect(sortDiary(diary, true).map((e) => e.id)).toEqual(['d2', 'd1-a', 'd1-b', 'u-new', 'u-old']);
+  });
+  it('timeline puts undated entries in one trailing "Undated" group', () => {
+    const g = groupByMonth(sortDiary(diary));
+    expect(g.map((x) => x.label)).toEqual(['Nov 2026', 'Oct 2026', 'Undated']);
+    expect(g[2].key).toBe(UNDATED_KEY);
+    expect(g[2].items.map((e) => e.id)).toEqual(['u-new', 'u-old']);
+    // even when undated rows are interleaved in the input
+    expect(groupByMonth(diary).at(-1)!.items.map((e) => e.id)).toEqual(['u-old', 'u-new']);
+    expect(groupByMonth([{ watched_on: '2026-11-03' }]).map((x) => x.label)).toEqual(['Nov 2026']);
+  });
+  it('calendar ignores undated entries', () => {
+    const cells = calendarMonth(diary, 2026, 10);
+    expect(cells.filter(Boolean).reduce((n, c) => n + c!.items.length, 0)).toBe(2);
+  });
+  it('For You uses the logged time as recency for undated entries', () => {
+    const seeds = pickSeeds([
+      { tmdb_id: 1, title: 'Dated old', rating: 5, watched_on: '2026-10-01', created_at: '2026-10-01T10:00:00Z' },
+      { tmdb_id: 2, title: 'Undated, logged recently', rating: 4, watched_on: null, created_at: '2026-11-20T10:00:00Z' },
+      { tmdb_id: 3, title: 'Dated recent', rating: 4, watched_on: '2026-11-10', created_at: '2026-11-10T10:00:00Z' },
+      { tmdb_id: 4, title: 'Undated, no created_at', rating: null, watched_on: null },
+    ], 5);
+    expect(seeds.map((s) => s.tmdb_id)).toEqual([2, 3, 1, 4]);
+  });
+  it('the latest diary entry of a title decides its rating even when undated', () => {
+    const seeds = pickSeeds([
+      { tmdb_id: 9, title: 'X', rating: 5, watched_on: '2026-09-01', created_at: '2026-09-01T10:00:00Z' },
+      { tmdb_id: 9, title: 'X', rating: 2, watched_on: null, created_at: '2026-11-25T10:00:00Z' },
+    ], 5);
+    expect(seeds).toEqual([]);
+  });
+  it('dateParam: omitted → RPC default (today), null → explicit null, date → date, bad format rejected', () => {
+    expect(dateParam(undefined)).toEqual({});
+    expect(dateParam(null)).toEqual({ p_watched_on: null });
+    expect(dateParam('2026-11-03')).toEqual({ p_watched_on: '2026-11-03' });
+    expect(() => dateParam('3/11/2026')).toThrow();
+  });
+  it('last watched date ignores undated entries', () => {
+    expect(lastWatchedOn(diary)).toBe('2026-11-03');
+    expect(lastWatchedOn([{ watched_on: null }])).toBeNull();
+    expect(lastWatchedOn([])).toBeNull();
   });
 });

@@ -6,7 +6,8 @@ export interface SeedSource {
   tmdb_id: number;
   title: string;
   rating: number | string | null;
-  watched_on: string;
+  /** null = logged without a date; recency then falls back to created_at. */
+  watched_on: string | null;
   created_at?: string;
   media_type?: MediaType;
 }
@@ -20,8 +21,10 @@ export const LIKED_THRESHOLD = 3.5;
  * A title's latest diary entry decides its rating.
  */
 export function pickSeeds(history: SeedSource[], max = 5): Seed[] {
+  // Recency = the watched date, or (for an undated entry) the day it was logged.
+  const when = (h: SeedSource) => h.watched_on ?? (h.created_at ?? '').slice(0, 10);
   const sorted = [...history].sort((a, b) =>
-    b.watched_on.localeCompare(a.watched_on) || (b.created_at ?? '').localeCompare(a.created_at ?? ''));
+    when(b).localeCompare(when(a)) || (b.created_at ?? '').localeCompare(a.created_at ?? ''));
   const latest = new Map<string, SeedSource>();
   for (const h of sorted) {
     const key = `${h.media_type ?? 'movie'}:${h.tmdb_id}`;

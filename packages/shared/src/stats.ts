@@ -2,7 +2,8 @@
 import { inRange, MONTHS, parseISODate, toISODate, type Range } from './dates';
 
 export interface StatsInput {
-  watched_on: string;
+  /** null = logged without a date: counted in totals / genres / ratings, skipped by date charts + streaks. */
+  watched_on: string | null;
   rating: number | string | null;
   genres?: string[] | null;
   runtime?: number | null;
@@ -33,7 +34,8 @@ export interface Stats {
   currentStreak: number;
 }
 
-export function filterByRange<T extends { watched_on: string }>(rows: T[], range: Range, now = new Date()): T[] {
+/** Undated entries are kept only for 'all'. */
+export function filterByRange<T extends { watched_on: string | null }>(rows: T[], range: Range, now = new Date()): T[] {
   return rows.filter((r) => inRange(r.watched_on, range, now));
 }
 
@@ -45,8 +47,8 @@ export function genreBreakdown(rows: StatsInput[]) {
 }
 
 /** Longest + current run of consecutive calendar days with ≥1 watch. */
-export function streaks(dates: string[], now = new Date()): { longest: number; current: number } {
-  const days = [...new Set(dates.map((d) => d.slice(0, 10)))].sort();
+export function streaks(dates: (string | null | undefined)[], now = new Date()): { longest: number; current: number } {
+  const days = [...new Set(dates.filter((d): d is string => !!d).map((d) => d.slice(0, 10)))].sort();
   if (!days.length) return { longest: 0, current: 0 };
   let longest = 1, run = 1;
   for (let i = 1; i < days.length; i++) {
@@ -71,13 +73,13 @@ export function monthlyActivity(rows: StatsInput[], now = new Date(), months = 1
     out.push({ key, label: `${MONTHS[d.getMonth()]}${d.getMonth() === 0 || i === months - 1 ? ` '${String(d.getFullYear()).slice(2)}` : ''}`, count: 0 });
   }
   const idx = new Map(out.map((o, i) => [o.key, i]));
-  for (const r of rows) { const i = idx.get(r.watched_on.slice(0, 7)); if (i !== undefined) out[i].count++; }
+  for (const r of rows) { if (!r.watched_on) continue; const i = idx.get(r.watched_on.slice(0, 7)); if (i !== undefined) out[i].count++; }
   return out;
 }
 
 export function yearlyActivity(rows: StatsInput[]) {
   const counts = new Map<string, number>();
-  for (const r of rows) { const y = r.watched_on.slice(0, 4); counts.set(y, (counts.get(y) ?? 0) + 1); }
+  for (const r of rows) { if (!r.watched_on) continue; const y = r.watched_on.slice(0, 4); counts.set(y, (counts.get(y) ?? 0) + 1); }
   return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([label, count]) => ({ label, count }));
 }
 
@@ -98,7 +100,7 @@ export function dailyActivity(rows: StatsInput[], range: 'week' | 'month', now =
     }
   }
   const idx = new Map(out.map((o, i) => [o.key, i]));
-  for (const r of rows) { const i = idx.get(r.watched_on.slice(0, 10)); if (i !== undefined) out[i].count++; }
+  for (const r of rows) { if (!r.watched_on) continue; const i = idx.get(r.watched_on.slice(0, 10)); if (i !== undefined) out[i].count++; }
   return out;
 }
 
@@ -142,26 +144,54 @@ export function computeStats(all: StatsInput[], range: Range = 'all', now = new 
   };
 }
 
-/** Group diary entries by "Month YYYY" for timeline views (input sorted desc). */
-export function groupByMonth<T extends { watched_on: string }>(rows: T[]) {
+/** Key + label of the timeline group that holds undated diary entries. */
+export const UNDATED_KEY = 'undated';
+export const UNDATED_LABEL = 'Undated';
+
+/**
+ * Diary order: dated entries newest date first (same day → most recently logged first), then every
+ * undated entry, most recently logged first. Matches the DB order
+ * `watched_on desc nulls last, created_at desc`. `ascending` flips the dated part only.
+ */
+export function compareDiary<T extends { watched_on: string | null; created_at?: string | null }>(a: T, b: T, ascending = false): number {
+  if (!a.watched_on !== !b.watched_on) return a.watched_on ? -1 : 1; // undated always last
+  const dir = ascending ? 1 : -1;
+  const byDate = a.watched_on && b.watched_on ? a.watched_on.localeCompare(b.watched_on) * dir : 0;
+  const byLogged = (a.created_at ?? '').localeCompare(b.created_at ?? '') * (a.watched_on && ascending ? 1 : -1);
+  return byDate || byLogged;
+}
+export function sortDiary<T extends { watched_on: string | null; created_at?: string | null }>(rows: T[], ascending = false): T[] {
+  return [...rows].sort((a, b) => compareDiary(a, b, ascending));
+}
+
+/**
+ * Group diary entries by "Month YYYY" for timeline views (input in diary order, see sortDiary).
+ * Undated entries are collected into one trailing "Undated" group, wherever they appear in the input.
+ */
+export function groupByMonth<T extends { watched_on: string | null }>(rows: T[]) {
   const groups: { key: string; label: string; items: T[] }[] = [];
+  const undated: T[] = [];
   for (const r of rows) {
+    if (!r.watched_on) { undated.push(r); continue; }
     const d = parseISODate(r.watched_on);
     const key = r.watched_on.slice(0, 7);
     let g = groups[groups.length - 1];
     if (!g || g.key !== key) { g = { key, label: `${MONTHS[d.getMonth()]} ${d.getFullYear()}`, items: [] }; groups.push(g); }
     g.items.push(r);
   }
+  if (undated.length) groups.push({ key: UNDATED_KEY, label: UNDATED_LABEL, items: undated });
   return groups;
 }
 
 /** Build a month grid (weeks × 7, Monday first) with entries per day for calendar views. */
-export function calendarMonth<T extends { watched_on: string }>(rows: T[], year: number, month0: number) {
+/** Calendar grid; undated entries have no day and are left out. */
+export function calendarMonth<T extends { watched_on: string | null }>(rows: T[], year: number, month0: number) {
   const first = new Date(year, month0, 1);
   const offset = (first.getDay() + 6) % 7;
   const days = new Date(year, month0 + 1, 0).getDate();
   const byDay = new Map<string, T[]>();
   for (const r of rows) {
+    if (!r.watched_on) continue;
     const k = r.watched_on.slice(0, 10);
     byDay.set(k, [...(byDay.get(k) ?? []), r]);
   }
@@ -172,4 +202,11 @@ export function calendarMonth<T extends { watched_on: string }>(rows: T[], year:
   }
   while (cells.length % 7) cells.push(null);
   return cells;
+}
+
+/** Most recent watched date among diary entries (undated ones ignored); null when none has a date. */
+export function lastWatchedOn(entries: { watched_on: string | null }[]): string | null {
+  let best: string | null = null;
+  for (const e of entries) if (e.watched_on && (!best || e.watched_on > best)) best = e.watched_on;
+  return best;
 }

@@ -57,7 +57,8 @@ export interface DiaryEntry {
   media_type?: MediaType;
   title: string;
   poster_path: string | null;
-  watched_on: string; // YYYY-MM-DD
+  /** YYYY-MM-DD, or null when logged without a date ("No date"). */
+  watched_on: string | null;
   rating: number | null;
   note: string | null;
   recommended_by: string | null;

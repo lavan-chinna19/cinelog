@@ -84,10 +84,11 @@ await as(A, `update watchlist set status='currently_watching' where id=$1`, [add
 await fails(A, `update watchlist set recommended_by=$1 where id=$2`, [B, add1.watchlist_id], 'forging recommended_by');
 
 // mark as watched → diary
-const hid = (await as(A, `select mark_as_watched($1, null, 5, 'Mind-bending') id`, [add1.watchlist_id])).rows[0].id;
+// (date param omitted → its default current_date, exactly what older app builds do)
+const hid = (await as(A, `select mark_as_watched(p_watchlist_id => $1, p_rating => 5, p_note => 'Mind-bending') id`, [add1.watchlist_id])).rows[0].id;
 assert.equal((await as(A, 'select count(*)::int n from watchlist')).rows[0].n, 0);
-const h = (await as(A, 'select * from watch_history where id=$1', [hid])).rows[0];
-assert.equal(h.title, 'Inception'); assert.equal(Number(h.rating), 5); assert.ok(h.watched_on); ok('mark as watched moves to diary with date');
+const h = (await as(A, 'select *, watched_on = current_date as is_today from watch_history where id=$1', [hid])).rows[0];
+assert.equal(h.title, 'Inception'); assert.equal(Number(h.rating), 5); assert.equal(h.is_today, true); ok('mark as watched moves to diary dated today (param omitted)');
 await as(A, `update watch_history set watched_on='2026-10-01', note='edited' where id=$1`, [hid]); ok('diary date/note editable');
 await as(A, `select log_watch($1, '2026-10-20', 4.5, 'Rewatch')`, [mid]);
 assert.equal((await as(A, 'select count(*)::int n from watch_history where movie_id=$1', [mid])).rows[0].n, 2); ok('rewatches stored separately');
@@ -282,6 +283,43 @@ await as(B, `delete from friendships`);
   assert.equal((await as(G, `select media_type from watchlist`)).rows[0].media_type, 'tv'); ok('guest can watchlist a series');
 }
 
+// ── Optional watched date (20261205000000_optional_watch_date) ──
+if (migFiles.some((f) => f.includes('20261205000000'))) {
+  const nWl = (await as(A, `select add_to_watchlist($1) r`, [mid])).rows[0].r;
+  const hNull = (await as(A, `select mark_as_watched($1, null, 4, 'no date') id`, [nWl.watchlist_id])).rows[0].id;
+  assert.equal((await as(A, 'select watched_on from watch_history where id=$1', [hNull])).rows[0].watched_on, null); ok('mark_as_watched with NULL date stores an undated entry');
+  const lNull = (await as(A, `select log_watch($1, null, null, null) id`, [mid])).rows[0].id;
+  assert.equal((await as(A, 'select watched_on from watch_history where id=$1', [lNull])).rows[0].watched_on, null); ok('log_watch with NULL date stores an undated entry');
+  const lOmit = (await as(A, `select log_watch(p_movie_id => $1, p_rating => 3) id`, [mid])).rows[0].id;
+  assert.equal((await as(A, 'select watched_on = current_date t from watch_history where id=$1', [lOmit])).rows[0].t, true); ok('log_watch with the date param omitted → today (old clients)');
+  const lPast = (await as(A, `select log_watch($1, '2025-01-02', null, null) id`, [mid])).rows[0].id;
+  assert.equal((await as(A, `select watched_on::text d from watch_history where id=$1`, [lPast])).rows[0].d, '2025-01-02'); ok('explicit past date stored as given');
+  await fails(A, `select log_watch($1, current_date + 5, null, null)`, [mid], 'log_watch with a future date rejected');
+  const fWl = (await as(A, `select add_to_watchlist($1) r`, [mid])).rows[0].r;
+  await fails(A, `select mark_as_watched($1, current_date + 5, null, null)`, [fWl.watchlist_id], 'mark_as_watched with a future date rejected');
+  assert.equal((await as(A, 'select count(*)::int n from watchlist where id=$1', [fWl.watchlist_id])).rows[0].n, 1); ok('failed mark_as_watched leaves the watchlist entry (atomic)');
+  await as(A, 'delete from watchlist where id=$1', [fWl.watchlist_id]);
+  await as(A, `update watch_history set watched_on=null where id=$1`, [lPast]);
+  assert.equal((await as(A, 'select watched_on from watch_history where id=$1', [lPast])).rows[0].watched_on, null); ok('edit can clear the date (update watched_on = null)');
+  await as(A, `update watch_history set watched_on='2025-01-02' where id=$1`, [lPast]); ok('edit can set the date again');
+  await fails(A, `update watch_history set watched_on=current_date + 5 where id=$1`, [lPast], 'editing to a future date rejected');
+  // diary order: dated desc, then undated (nulls last) by created_at desc — and the index matches it
+  const order = (await as(A, `select id, watched_on from watch_history where user_id=$1 order by watched_on desc nulls last, created_at desc`, [A])).rows;
+  const firstNull = order.findIndex((r) => r.watched_on === null);
+  assert.ok(firstNull > 0 && order.slice(firstNull).every((r) => r.watched_on === null)); ok('undated entries sort after dated ones (nulls last)');
+  const idx = (await db.query(`select indexdef from pg_indexes where indexname='history_user_date_idx'`)).rows[0].indexdef;
+  assert.match(idx, /watched_on DESC NULLS LAST, created_at DESC/); ok('diary index is (user_id, watched_on desc nulls last, created_at desc)');
+  const nChecks = (await db.query(`select count(*)::int n from pg_constraint where conrelid='public.watch_history'::regclass and contype='c' and pg_get_constraintdef(oid) ilike '%watched_on%'`)).rows[0].n;
+  assert.equal(nChecks, 1); ok('exactly one future-date check on watched_on');
+  const sigs = (await db.query(`select proname, pg_get_function_identity_arguments(p.oid) a from pg_proc p where proname in ('mark_as_watched','log_watch') order by 1`)).rows;
+  assert.deepEqual(sigs.map((r) => `${r.proname}(${r.a})`), ['log_watch(p_movie_id uuid, p_watched_on date, p_rating numeric, p_note text)', 'mark_as_watched(p_watchlist_id uuid, p_watched_on date, p_rating numeric, p_note text)']);
+  ok('RPC signatures unchanged (one overload each)');
+  await fails(null, `select log_watch($1, null, null, null)`, [mid], 'anon still cannot call log_watch');
+  const profSum = (await as(A, `select get_profile_summary($1) s`, [A])).rows[0].s;
+  assert.equal(profSum.watched_count, (await as(A, 'select count(*)::int n from watch_history')).rows[0].n); ok('profile watched_count includes undated entries');
+  await as(A, 'delete from watch_history where id = any($1)', [[hNull, lNull, lOmit, lPast]]);
+}
+
 // storage
 await as(A, `insert into storage.objects (bucket_id, name) values ('avatars', $1)`, [`${A}/me.png`]);
 await fails(A, `insert into storage.objects (bucket_id, name) values ('avatars', $1)`, [`${B}/x.png`], 'uploading into another user\'s avatar folder');
@@ -331,6 +369,28 @@ await fails(A, `insert into storage.objects (bucket_id, name) values ('avatars',
     assert.equal(sel.length, 1); ok('exactly one upsert_movie (no ambiguous overload for PostgREST)');
     await db3.exec(readFileSync(p2, 'utf8'));
     assert.deepEqual(await count(), before); ok('phase 2 migration is re-runnable (idempotent)');
+  }
+}
+
+// ── Upgrade path: optional-date migration on a database with existing dated diary rows ──
+{
+  const db4 = new PGlite({ extensions: { citext, pg_trgm } });
+  await db4.exec(STUBS);
+  const p3 = migFiles.find((f) => f.includes('20261205000000'));
+  if (p3 && !process.env.MIG) {
+    for (const f of migFiles.filter((f) => f < p3)) await db4.exec(readFileSync(f, 'utf8'));
+    await db4.query(`insert into auth.users (id, email, raw_user_meta_data) values ($1,'u1@x.io','{"username":"uone"}')`, [A]);
+    await db4.exec(`insert into movies (id, tmdb_id, title) values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 'Old')`);
+    await db4.exec(`insert into watch_history (user_id, movie_id, tmdb_id, title, watched_on, rating) values
+      ('${A}', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 'Old', '2026-01-15', 4), ('${A}', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 'Old', '2025-06-01', null)`);
+    const snap = async () => (await db4.query(`select id, watched_on::text d, rating::text r, updated_at::text u from watch_history order by id`)).rows;
+    const before = await snap();
+    await db4.exec(readFileSync(p3, 'utf8'));
+    assert.deepEqual(await snap(), before); ok('optional-date migration leaves existing diary rows untouched');
+    const col = (await db4.query(`select is_nullable, column_default from information_schema.columns where table_name='watch_history' and column_name='watched_on'`)).rows[0];
+    assert.equal(col.is_nullable, 'YES'); ok('watched_on is nullable');
+    await db4.exec(readFileSync(p3, 'utf8'));
+    assert.deepEqual(await snap(), before); ok('optional-date migration is re-runnable (idempotent)');
   }
 }
 

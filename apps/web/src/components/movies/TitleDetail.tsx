@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { ArrowLeft, BookmarkPlus, Check, Clock, ExternalLink, Eye, Film, Layers, PenLine, Star, Tv } from 'lucide-react';
 import {
-  backdropUrl, formatDate, formatRating, formatTmdbScore, posterUrl, releaseYear, rentOrBuy, resolveWikipediaUrl, seasonsLabel, seriesStatusLabel,
+  backdropUrl, formatDate, lastWatchedOn, formatRating, formatTmdbScore, posterUrl, releaseYear, rentOrBuy, resolveWikipediaUrl, seasonsLabel, seriesStatusLabel,
   type BlogPost, type MediaType, type MovieDetails, type SeasonSummary, type WatchProvider, type WatchProviders,
 } from '@cinelog/shared';
 import { getApi } from '@/lib/api';
@@ -133,6 +133,7 @@ export function TitleDetail({ tmdbId, mediaType = 'movie' }: { tmdbId: number; m
   const backdrop = backdropUrl(d.backdrop_path, 'w1280');
   const score = formatTmdbScore(d.vote_average);
   const lastRated = mine.data?.diary.find((x) => x.rating !== null);
+  const lastWatched = lastWatchedOn(mine.data?.diary ?? []);
   const status = seriesStatusLabel(d.status);
   const counts = seasonsLabel(d.number_of_seasons, d.number_of_episodes);
 
@@ -176,7 +177,7 @@ export function TitleDetail({ tmdbId, mediaType = 'movie' }: { tmdbId: number; m
             {mine.data && (mine.data.watchlist || mine.data.diary.length > 0) && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 {mine.data.watchlist && <Badge tone="amber"><Check className="h-3 w-3" /> In your watchlist</Badge>}
-                {mine.data.diary.length > 0 && <Badge tone="success"><Eye className="h-3 w-3" /> Watched {mine.data.diary.length}× · last {formatDate(mine.data.diary[0].watched_on)}</Badge>}
+                {mine.data.diary.length > 0 && <Badge tone="success"><Eye className="h-3 w-3" /> Watched {mine.data.diary.length}×{lastWatched ? <> · last {formatDate(lastWatched)}</> : null}</Badge>}
                 {lastRated && <span className="inline-flex items-center gap-1 text-ink-muted">Your rating <StarRating value={lastRated.rating} size={13} /> {formatRating(lastRated.rating)}</span>}
               </div>
             )}

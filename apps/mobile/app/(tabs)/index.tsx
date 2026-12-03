@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, View } from 'react-native';
-import { colors, filterByRange, releaseYear, timeAgo, titleHref, titleKey, type MediaType } from '@cinelog/shared';
+import { colors, filterByRange, NO_DATE_LABEL, releaseYear, timeAgo, titleHref, titleKey, type MediaType } from '@cinelog/shared';
 import { api } from '@/lib/supabase';
 import { useAsync } from '@/lib/hooks';
 import { useSession } from '@/lib/session';
@@ -55,7 +55,7 @@ export default function Home() {
 
       <SectionHeader title="Recently watched" action="See all" onAction={() => router.push('/(tabs)/diary')} />
       {core.loading ? <PosterGridSkeleton n={3} /> : !h.length ? <Empty icon="book-outline" title="Your diary is empty" body="Log a movie you've watched." action={<Button small title="Log a movie" onPress={() => setQuick(true)} />} />
-        : <Grid>{h.slice(0, 6).map((e) => <MovieTile key={e.id} title={e.title} poster={e.poster_path} sub={e.watched_on} rating={e.rating} mediaType={e.media_type} onPress={() => openMovie(e.tmdb_id, e.media_type)} />)}</Grid>}
+        : <Grid>{h.slice(0, 6).map((e) => <MovieTile key={e.id} title={e.title} poster={e.poster_path} sub={e.watched_on ?? NO_DATE_LABEL} rating={e.rating} mediaType={e.media_type} onPress={() => openMovie(e.tmdb_id, e.media_type)} />)}</Grid>}
 
       <SectionHeader title="Added to watchlist" action="See all" onAction={() => router.push('/(tabs)/watchlist')} />
       {core.loading ? <PosterGridSkeleton n={3} /> : !w.length ? <Empty icon="bookmark-outline" title="Nothing queued up" body="Search and save movies and series for later." />
