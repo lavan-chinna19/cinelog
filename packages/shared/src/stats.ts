@@ -6,6 +6,8 @@ export interface StatsInput {
   rating: number | string | null;
   genres?: string[] | null;
   runtime?: number | null;
+  /** 'tv' rows count as series; missing → movie. */
+  media_type?: 'movie' | 'tv' | null;
 }
 
 export interface Stats {
@@ -15,6 +17,13 @@ export interface Stats {
   thisYear: number;
   averageRating: number | null;
   ratedCount: number;
+  /** Diary entries in the selected range, split by type. */
+  movies: number;
+  series: number;
+  /**
+   * Minutes of MOVIES watched in range. Series are excluded on purpose: a series diary entry is
+   * one series-level log (no episode tracking), so its true watch time isn't known.
+   */
   minutesWatched: number;
   genres: { genre: string; count: number }[];
   monthly: { label: string; key: string; count: number }[]; // last 12 months
@@ -121,7 +130,9 @@ export function computeStats(all: StatsInput[], range: Range = 'all', now = new 
     thisYear: filterByRange(all, 'year', now).length,
     averageRating: averageRating(rated.map((r) => Number(r.rating))),
     ratedCount: rated.length,
-    minutesWatched: scoped.reduce((s, r) => s + (r.runtime ?? 0), 0),
+    movies: scoped.filter((r) => r.media_type !== 'tv').length,
+    series: scoped.filter((r) => r.media_type === 'tv').length,
+    minutesWatched: scoped.reduce((s, r) => s + (r.media_type === 'tv' ? 0 : r.runtime ?? 0), 0),
     genres: genreBreakdown(scoped),
     monthly: monthlyActivity(range === 'all' ? all : scoped, now),
     yearly: yearlyActivity(all),

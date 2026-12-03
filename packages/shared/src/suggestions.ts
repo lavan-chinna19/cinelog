@@ -1,5 +1,6 @@
 /** "For You" suggestions: pure seed-picking and merge/score logic (unit tested). */
 import type { MediaType, TmdbMovie } from './types';
+import { titleKey } from './media';
 
 export interface SeedSource {
   tmdb_id: number;
@@ -41,34 +42,56 @@ export function pickSeeds(history: SeedSource[], max = 5): Seed[] {
 export interface Suggestion extends TmdbMovie { score: number; because: string[] }
 
 /**
- * Merge per-seed recommendation lists into one ranked list.
+ * Merge per-seed recommendation lists into one ranked list. Seeds and results may be movies or
+ * series; titles are identified by (media_type, tmdb_id) because TMDB movie and TV ids collide.
  * Each appearance adds seed.weight × a rank factor (1 at the top of a list, 0.5 at the bottom),
  * so titles recommended by several seeds rise. TMDB's vote average breaks near-ties.
  * Anything in `exclude` (already watched / on the watchlist / a seed itself) is dropped.
+ * `exclude` holds titleKey()s ('tv:1399'); a bare number means a movie (older callers).
  */
 export function mergeSuggestions(
   lists: { seed: Seed; results: TmdbMovie[] }[],
-  exclude: Set<number>,
+  exclude: Set<string | number>,
   limit = 12,
 ): Suggestion[] {
-  const map = new Map<number, Suggestion>();
-  const seedIds = new Set(lists.map((l) => l.seed.tmdb_id));
+  const map = new Map<string, Suggestion>();
+  const seedKeys = new Set(lists.map((l) => titleKey(l.seed.media_type, l.seed.tmdb_id)));
+  const excluded = (m: TmdbMovie) => {
+    const type = m.media_type ?? 'movie';
+    return exclude.has(titleKey(type, m.tmdb_id)) || (type === 'movie' && exclude.has(m.tmdb_id));
+  };
   for (const { seed, results } of lists) {
     const n = results.length;
     results.forEach((m, i) => {
-      if (exclude.has(m.tmdb_id) || seedIds.has(m.tmdb_id)) return;
+      const key = titleKey(m.media_type, m.tmdb_id);
+      if (excluded(m) || seedKeys.has(key)) return;
       const rankFactor = n > 1 ? 1 - (i / (n - 1)) * 0.5 : 1;
       const add = seed.weight * rankFactor;
-      const cur = map.get(m.tmdb_id);
+      const cur = map.get(key);
       if (cur) {
         cur.score += add;
         if (!cur.because.includes(seed.title)) cur.because.push(seed.title);
       } else {
-        map.set(m.tmdb_id, { ...m, score: add, because: [seed.title] });
+        map.set(key, { ...m, media_type: m.media_type ?? 'movie', score: add, because: [seed.title] });
       }
     });
   }
   const out = [...map.values()];
   for (const s of out) s.score = Math.round((s.score + (s.vote_average ?? 0) * 0.01) * 1000) / 1000;
   return out.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title)).slice(0, limit);
+}
+
+/** Interleave lists (a1, b1, a2, b2, …) dropping duplicate titles — used to mix movie + series trending. */
+export function interleaveTitles(lists: TmdbMovie[][], exclude: Set<string> = new Set(), limit = 12): TmdbMovie[] {
+  const out: TmdbMovie[] = []; const seen = new Set(exclude);
+  for (let i = 0; out.length < limit && lists.some((l) => i < l.length); i++) {
+    for (const l of lists) {
+      const m = l[i]; if (!m) continue;
+      const k = titleKey(m.media_type, m.tmdb_id);
+      if (seen.has(k)) continue;
+      seen.add(k); out.push(m);
+      if (out.length >= limit) break;
+    }
+  }
+  return out;
 }

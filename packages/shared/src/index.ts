@@ -8,3 +8,4 @@ export * from './api';
 export * from './ratings';
 export * from './suggestions';
 export * from './links';
+export * from './media';

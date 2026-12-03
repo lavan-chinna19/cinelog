@@ -68,7 +68,7 @@ export function ProfileView({ profile, isMe }: { profile: Profile; isMe: boolean
         {summary.loading || recent.loading ? <PosterGridSkeleton count={6} />
           : !s?.can_view_activity && !isMe ? <EmptyState icon={<Lock className="h-7 w-7" />} title="This diary is private" body={profile.privacy === 'friends' ? 'Become friends to see what they watch.' : 'Only they can see their movies.'} />
           : !recent.data?.length ? <EmptyState title="No movies logged yet" />
-          : <PosterGrid>{recent.data.map((e) => <MovieCard key={e.id} title={e.title} poster={e.poster_path} date={formatDate(e.watched_on)} rating={e.rating} href={movieHref(e.tmdb_id)} />)}</PosterGrid>}
+          : <PosterGrid>{recent.data.map((e) => <MovieCard key={e.id} title={e.title} poster={e.poster_path} date={formatDate(e.watched_on)} rating={e.rating} href={movieHref(e.tmdb_id, e.media_type)} mediaType={e.media_type} />)}</PosterGrid>}
       </section>
 
       <section>

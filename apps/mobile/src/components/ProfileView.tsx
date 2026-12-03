@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Alert, View } from 'react-native';
-import { colors, formatDate, type Profile } from '@cinelog/shared';
+import { colors, formatDate, titleHref, type Profile } from '@cinelog/shared';
 import { api } from '@/lib/supabase';
 import { useAsync } from '@/lib/hooks';
 import { Grid, MovieTile } from './movies';
@@ -52,7 +52,7 @@ export function ProfileView({ profile, isMe }: { profile: Profile; isMe: boolean
       {summary.loading || recent.loading ? <PosterGridSkeleton n={3} />
         : !s?.can_view_activity && !isMe ? <Empty icon="lock-closed-outline" title="This diary is private" body={profile.privacy === 'friends' ? 'Become friends to see their movies.' : undefined} />
         : !recent.data?.length ? <Empty title="No movies logged yet" />
-        : <Grid>{recent.data.map((e) => <MovieTile key={e.id} title={e.title} poster={e.poster_path} sub={formatDate(e.watched_on)} rating={e.rating} onPress={() => router.push(`/movie/${e.tmdb_id}`)} />)}</Grid>}
+        : <Grid>{recent.data.map((e) => <MovieTile key={e.id} title={e.title} poster={e.poster_path} sub={formatDate(e.watched_on)} rating={e.rating} mediaType={e.media_type} onPress={() => router.push(titleHref(e.tmdb_id, e.media_type))} />)}</Grid>}
       <T v="h2" style={{ fontSize: 18 }}>Posts</T>
       {posts.loading ? <PosterGridSkeleton n={2} />
         : !posts.data?.length

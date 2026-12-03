@@ -1,18 +1,26 @@
 'use client';
 import Link from 'next/link';
-import { releaseYear } from '@cinelog/shared';
+import { releaseYear, titleHref, type MediaType } from '@cinelog/shared';
 import type { ReactNode } from 'react';
-import { Poster, StarRating } from '../ui';
+import { Badge, Poster, StarRating } from '../ui';
 
-/** Link to the movie page (Phase 2 will add /tv/[id]). */
-export const movieHref = (tmdbId: number, mediaType: 'movie' | 'tv' = 'movie') => `/${mediaType}/${tmdbId}`;
+/** Link to a title's page: /movie/[id] or /tv/[id]. */
+export const movieHref = (tmdbId: number, mediaType: MediaType | null | undefined = 'movie') => titleHref(tmdbId, mediaType);
 
-export function MovieCard({ title, poster, date, rating, footer, onClick, badge, href }: {
+/** Small "Series" tag; renders nothing for movies. */
+export function SeriesBadge({ mediaType, className }: { mediaType?: MediaType | null; className?: string }) {
+  return mediaType === 'tv' ? <Badge tone="amber" className={className}>Series</Badge> : null;
+}
+
+export function MovieCard({ title, poster, date, rating, footer, onClick, badge, href, mediaType }: {
   title: string; poster: string | null; date?: string | null; rating?: number | null; footer?: ReactNode; onClick?: () => void; badge?: ReactNode; href?: string;
+  /** 'tv' shows a Series tag on the poster. */
+  mediaType?: MediaType | null;
 }) {
   const inner = <>
     <Poster path={poster} title={title} className="shadow-card transition-shadow group-hover:shadow-glow" />
     {badge && <div className="absolute left-2 top-2">{badge}</div>}
+    {mediaType === 'tv' && <div className="absolute right-2 top-2"><SeriesBadge mediaType={mediaType} className="backdrop-blur" /></div>}
   </>;
   const cls = 'relative block w-full text-left transition-transform duration-300 group-hover:-translate-y-1';
   return (

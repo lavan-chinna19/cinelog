@@ -208,6 +208,80 @@ await as(A, `delete from blog_posts where id=$1`, [postId]);
 assert.equal((await as(A, 'select count(*)::int n from blog_posts where id=$1', [postId])).rows[0].n, 0); ok('author deletes own post');
 await as(B, `delete from friendships`);
 
+
+// ── Phase 2: TV series — (tmdb_id, media_type) identity, id collisions, old-signature RPCs ──
+{
+  // 1399 is both a TMDB movie id and Game of Thrones' TV id.
+  const oldSig = (await as(A, `select upsert_movie(1399,'Some Movie 1399','2001-01-01',null,null,'old client',array['Drama'],100) id`)).rows[0].id;
+  const tvId = (await as(A, `select upsert_movie(p_tmdb_id => 1399, p_title => 'Game of Thrones', p_release_date => '2011-04-17', p_genres => array['Drama'], p_runtime => 60, p_media_type => 'tv', p_number_of_seasons => 8, p_number_of_episodes => 73) id`)).rows[0].id;
+  assert.notEqual(oldSig, tvId); ok('same tmdb_id as movie and series → two cache rows');
+  const rows = (await as(A, `select media_type, number_of_seasons, number_of_episodes from movies where tmdb_id=1399 order by media_type`)).rows;
+  assert.deepEqual(rows.map((r) => r.media_type), ['movie', 'tv']);
+  assert.equal(rows[0].number_of_seasons, null); assert.equal(rows[1].number_of_seasons, 8); assert.equal(rows[1].number_of_episodes, 73);
+  ok('old 8-argument upsert_movie defaults to movie; series keeps season/episode counts');
+  assert.equal((await as(A, `select upsert_movie(1399,'Some Movie 1399 (renamed)') id`)).rows[0].id, oldSig);
+  assert.equal((await as(A, `select upsert_movie(p_tmdb_id => 1399, p_title => 'Game of Thrones', p_media_type => 'tv') id`)).rows[0].id, tvId);
+  assert.equal((await as(A, `select number_of_seasons n from movies where id=$1`, [tvId])).rows[0].n, 8);
+  ok('re-upserting each type returns its own row (counts kept when not re-sent)');
+  await fails(A, `select upsert_movie(p_tmdb_id => 5, p_title => 'X', p_media_type => 'book')`, [], 'unknown media type in upsert_movie');
+  await fails(null, `select upsert_movie(p_tmdb_id => 5, p_title => 'X', p_media_type => 'tv')`, [], 'anon cannot upsert');
+  await fails(A, `insert into movies (tmdb_id, media_type, title) values (1399, 'tv', 'dup')`, [], 'direct cache insert still blocked');
+
+  // watchlist: movie and series with the same tmdb_id coexist; each deduplicates separately
+  const wm = (await as(A, `select add_to_watchlist($1) r`, [oldSig])).rows[0].r;
+  const wt = (await as(A, `select add_to_watchlist($1, 'currently_watching') r`, [tvId])).rows[0].r;
+  assert.equal(wm.status, 'added'); assert.equal(wt.status, 'added');
+  assert.equal((await as(A, `select add_to_watchlist($1) r`, [tvId])).rows[0].r.status, 'exists');
+  const wl = (await as(A, `select w.media_type, m.tmdb_id from watchlist w join movies m on m.id=w.movie_id where m.tmdb_id=1399 order by w.media_type`)).rows;
+  assert.deepEqual(wl.map((r) => r.media_type), ['movie', 'tv']); ok('watchlist holds movie 1399 and series 1399 side by side, deduped per type');
+  await fails(A, `update watchlist set media_type='movie' where id=$1`, [wt.watchlist_id], 'client cannot rewrite watchlist media_type (column grant)');
+
+  // diary: old mark_as_watched / log_watch signatures; media_type comes from the title
+  const hTv = (await as(A, `select mark_as_watched($1, '2026-11-25', 4.5, 'S1-8') id`, [wt.watchlist_id])).rows[0].id;
+  const hMv = (await as(A, `select log_watch($1, '2026-11-26', 3, null) id`, [oldSig])).rows[0].id;
+  const hrows = (await as(A, `select id, media_type, tmdb_id, title from watch_history where id in ($1,$2)`, [hTv, hMv])).rows;
+  assert.equal(hrows.find((r) => r.id === hTv).media_type, 'tv'); assert.equal(hrows.find((r) => r.id === hMv).media_type, 'movie');
+  assert.equal((await as(A, `select count(*)::int n from watchlist where movie_id=$1`, [oldSig])).rows[0].n, 0);
+  ok('mark_as_watched / log_watch (old signatures) log series vs movie correctly; log clears only that title');
+  assert.equal((await as(A, `select count(*)::int n from watch_history where tmdb_id=1399 and media_type='tv'`)).rows[0].n, 1);
+  assert.equal((await as(A, `select count(*)::int n from watch_history where tmdb_id=1399 and media_type='movie'`)).rows[0].n, 1);
+  ok('diary lookups by (tmdb_id, media_type) do not mix the two');
+  await fails(A, `update watch_history set media_type='movie' where id=$1`, [hTv], 'client cannot rewrite diary media_type');
+  const summ = (await as(A, `select get_profile_summary($1) s`, [A])).rows[0].s;
+  assert.equal(summ.watched_series_count, 1); assert.ok(summ.watched_movies_count >= 1);
+  assert.equal(summ.watched_count, summ.watched_movies_count + summ.watched_series_count); ok('profile summary splits movies vs series');
+
+  // recommendations in chat support series (old send_recommendation signature)
+  const f3 = (await as(A, `select send_friend_request($1) r`, [B])).rows[0].r;
+  await as(B, `select respond_friend_request($1, true)`, [f3.id]);
+  const conv3 = (await as(B, `select get_or_create_conversation($1) id`, [A])).rows[0].id;
+  const tvForB = (await as(B, `select upsert_movie(p_tmdb_id => 1668, p_title => 'Friends', p_media_type => 'tv', p_number_of_seasons => 10) id`)).rows[0].id;
+  const m3 = (await as(B, `select send_recommendation($1,$2,'Sitcom night') id`, [conv3, tvForB])).rows[0].id;
+  const rec3 = (await as(A, `select r.* from movie_recommendations r join messages m on m.recommendation_id=r.id where m.id=$1`, [m3])).rows[0];
+  assert.equal(rec3.media_type, 'tv');
+  const n3 = (await as(A, `select data from notifications where type='recommendation' and entity_id=$1`, [rec3.id])).rows[0].data;
+  assert.equal(n3.media_type, 'tv'); assert.equal(n3.tmdb_id, 1668);
+  const ra = (await as(A, `select add_to_watchlist(null, 'want_to_watch', $1) r`, [rec3.id])).rows[0].r;
+  assert.equal(ra.status, 'added');
+  assert.equal((await as(A, `select media_type from watchlist where id=$1`, [ra.watchlist_id])).rows[0].media_type, 'tv');
+  const nb = (await as(B, `select data from notifications where type='recommendation_added' and entity_id=$1`, [rec3.id])).rows[0].data;
+  assert.equal(nb.media_type, 'tv'); ok('series recommendation in chat → recipient watchlist (tv), notifications carry media_type');
+  await fails(G, `select send_recommendation($1,$2,null)`, [conv3, tvForB], 'guest cannot recommend');
+  await as(B, `delete from friendships`);
+
+  // series blog posts are separate from a movie with the same id
+  await as(A, `update profiles set privacy='public' where id=$1`, [A]);
+  await as(A, `insert into blog_posts (tmdb_id, media_type, title, post_title, body) values (1399, 'movie', 'Some Movie 1399', 'Movie post', 'b')`);
+  assert.equal((await as(C, `select count(*)::int n from blog_posts where tmdb_id=1399 and media_type='tv'`)).rows[0].n, 1);
+  assert.equal((await as(C, `select count(*)::int n from blog_posts where tmdb_id=1399 and media_type='movie'`)).rows[0].n, 1);
+  ok('blog posts filtered by (tmdb_id, media_type)');
+  await as(A, `update profiles set privacy='friends' where id=$1`, [A]);
+  // guests can track series too
+  const gTv = (await as(G, `select upsert_movie(p_tmdb_id => 1396, p_title => 'Breaking Bad', p_media_type => 'tv') id`)).rows[0].id;
+  assert.equal((await as(G, `select add_to_watchlist($1) r`, [gTv])).rows[0].r.status, 'added');
+  assert.equal((await as(G, `select media_type from watchlist`)).rows[0].media_type, 'tv'); ok('guest can watchlist a series');
+}
+
 // storage
 await as(A, `insert into storage.objects (bucket_id, name) values ('avatars', $1)`, [`${A}/me.png`]);
 await fails(A, `insert into storage.objects (bucket_id, name) values ('avatars', $1)`, [`${B}/x.png`], 'uploading into another user\'s avatar folder');
@@ -216,7 +290,7 @@ await fails(A, `insert into storage.objects (bucket_id, name) values ('avatars',
 {
   const db2 = new PGlite({ extensions: { citext, pg_trgm } });
   await db2.exec(STUBS);
-  const before = migFiles.filter((f) => !f.includes('20261203000000'));
+  const before = migFiles.filter((f) => f.split('/').pop() < '20261203000000');
   const phase1 = migFiles.find((f) => f.includes('20261203000000'));
   if (phase1 && !process.env.MIG) {
     for (const f of before) await db2.exec(readFileSync(f, 'utf8'));
@@ -229,6 +303,34 @@ await fails(A, `insert into storage.objects (bucket_id, name) values ('avatars',
     assert.deepEqual(r, ['4.0', null]); ok('existing ratings kept through the migration (4 → 4.0, null stays null)');
     const t = (await db2.query(`select data_type, numeric_precision p, numeric_scale s from information_schema.columns where table_name='watch_history' and column_name='rating'`)).rows[0];
     assert.equal(t.data_type, 'numeric'); assert.equal(t.p, 2); assert.equal(t.s, 1); ok('rating column is numeric(2,1)');
+  }
+}
+
+
+// ── Upgrade path: Phase 2 migration on a database with existing movie data ──
+{
+  const db3 = new PGlite({ extensions: { citext, pg_trgm } });
+  await db3.exec(STUBS);
+  const p2 = migFiles.find((f) => f.includes('20261204000000'));
+  if (p2 && !process.env.MIG) {
+    for (const f of migFiles.filter((f) => f < p2)) await db3.exec(readFileSync(f, 'utf8'));
+    await db3.query(`insert into auth.users (id, email, raw_user_meta_data) values ($1,'u1@x.io','{"username":"uone"}'), ($2,'u2@x.io','{"username":"utwo"}')`, [A, B]);
+    await db3.exec(`insert into movies (id, tmdb_id, title, runtime) values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1399, 'Old movie', 90), ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 7, 'Seven', 100)`);
+    await db3.exec(`insert into watchlist (user_id, movie_id) values ('${A}', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')`);
+    await db3.exec(`insert into watch_history (user_id, movie_id, tmdb_id, title, rating) values ('${A}', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1399, 'Old movie', 4.5)`);
+    await db3.exec(`insert into movie_recommendations (sender_id, recipient_id, movie_id) values ('${B}', '${A}', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')`);
+    const count = async () => (await db3.query(`select (select count(*) from movies)::int m, (select count(*) from watchlist)::int w, (select count(*) from watch_history)::int h, (select count(*) from movie_recommendations)::int r`)).rows[0];
+    const before = await count();
+    await db3.exec(readFileSync(p2, 'utf8'));
+    assert.deepEqual(await count(), before); ok('phase 2 migration keeps every row (movies/watchlist/diary/recs counts unchanged)');
+    const types = (await db3.query(`select (select array_agg(distinct media_type) from movies) m, (select array_agg(distinct media_type) from watchlist) w,
+      (select array_agg(distinct media_type) from watch_history) h, (select array_agg(distinct media_type) from movie_recommendations) r`)).rows[0];
+    assert.deepEqual([types.m, types.w, types.h, types.r], [['movie'], ['movie'], ['movie'], ['movie']]); ok('existing rows backfilled as movie');
+    assert.equal(Number((await db3.query(`select rating from watch_history`)).rows[0].rating), 4.5); ok('existing ratings untouched');
+    const sel = (await db3.query(`select pg_get_function_identity_arguments(p.oid) a from pg_proc p where proname='upsert_movie'`)).rows;
+    assert.equal(sel.length, 1); ok('exactly one upsert_movie (no ambiguous overload for PostgREST)');
+    await db3.exec(readFileSync(p2, 'utf8'));
+    assert.deepEqual(await count(), before); ok('phase 2 migration is re-runnable (idempotent)');
   }
 }
 

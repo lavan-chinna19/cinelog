@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, RefreshControl, View } from 'react-native';
-import { calendarMonth, colors, filterByRange, formatDate, groupByMonth, inMonth, MONTHS, type DiaryEntry, type Range } from '@cinelog/shared';
+import { calendarMonth, colors, filterByMedia, filterByRange, formatDate, groupByMonth, inMonth, MONTHS, titleHref, type DiaryEntry, type MediaFilter, type Range } from '@cinelog/shared';
 import { api } from '@/lib/supabase';
 import { useAsync } from '@/lib/hooks';
 import { QuickAddSheet, WatchedSheet } from '@/components/movies';
@@ -16,6 +16,7 @@ export default function Diary() {
   const toast = useToast();
   const now = new Date();
   const [scope, setScope] = useState<Scope>('all');
+  const [media, setMedia] = useState<MediaFilter>('all');
   const [ym, setYm] = useState({ y: now.getFullYear(), m: now.getMonth() });
   const [search, setSearch] = useState('');
   const [asc, setAsc] = useState(false);
@@ -27,15 +28,15 @@ export default function Diary() {
   const { data, setData, loading, error, refreshing, reload } = useAsync(() => api.diary.all(), []);
 
   const filtered = useMemo(() => {
-    let r = data ?? [];
+    let r = filterByMedia(data ?? [], media, (e) => e.media_type);
     r = scope === 'custom' ? r.filter((e) => inMonth(e.watched_on, ym.y, ym.m + 1)) : filterByRange(r, scope);
     if (search.trim()) r = r.filter((e) => e.title.toLowerCase().includes(search.trim().toLowerCase()));
     return asc ? [...r].reverse() : r;
-  }, [data, scope, ym, search, asc]);
+  }, [data, media, scope, ym, search, asc]);
 
   const shiftMonth = (d: number) => setYm(({ y, m }) => { const n = new Date(y, m + d, 1); return { y: n.getFullYear(), m: n.getMonth() }; });
   const groups = groupByMonth(filtered);
-  const cells = calendarMonth(data ?? [], ym.y, ym.m);
+  const cells = calendarMonth(filterByMedia(data ?? [], media, (e) => e.media_type), ym.y, ym.m);
 
   function remove(e: DiaryEntry) {
     Alert.alert('Delete this viewing?', e.title, [{ text: 'Cancel', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: async () => {
@@ -51,6 +52,7 @@ export default function Diary() {
         <Button variant="secondary" icon={view === 'timeline' ? 'calendar-outline' : 'list-outline'} onPress={() => setView(view === 'timeline' ? 'calendar' : 'timeline')} style={{ width: 50, paddingHorizontal: 0 }} />
         <Button icon="add" onPress={() => setAdding(true)} style={{ width: 50, paddingHorizontal: 0 }} />
       </View>
+      <Chips<MediaFilter> value={media} onChange={setMedia} options={[{ id: 'all', label: 'All' }, { id: 'movie', label: 'Movies' }, { id: 'tv', label: 'Series' }]} />
       {view === 'timeline' && <Chips<Scope> value={scope} onChange={setScope} options={[{ id: 'all', label: 'All' }, { id: 'week', label: 'This week' }, { id: 'month', label: 'This month' }, { id: 'year', label: 'This year' }, { id: 'custom', label: 'Pick month' }]} />}
       {(scope === 'custom' || view === 'calendar') && (
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -83,7 +85,7 @@ export default function Diary() {
       <FlatList data={loading || view === 'calendar' ? [] : groups} keyExtractor={(g) => g.key} contentContainerStyle={{ padding: 16, paddingBottom: 40 }}
         ListHeaderComponent={header} refreshControl={<RefreshControl tintColor={colors.amber} refreshing={refreshing} onRefresh={() => reload('refresh')} />}
         ListEmptyComponent={view === 'calendar' ? null : loading ? <PosterGridSkeleton /> : data?.length ? <Empty icon="search" title="Nothing in this period" />
-          : <Empty icon="book-outline" title="Start your movie diary" body="Mark a watchlist movie as watched, or log one." action={<Button title="Log a movie" onPress={() => setAdding(true)} />} />}
+          : <Empty icon="book-outline" title="Start your diary" body="Mark a watchlist title as watched, or log a movie or series." action={<Button title="Log a title" onPress={() => setAdding(true)} />} />}
         renderItem={({ item: g }) => (
           <View style={{ marginBottom: 18, gap: 10 }}>
             <T v="small" style={{ color: colors.lavender, letterSpacing: 1.2, fontFamily: 'Inter_600SemiBold' }}>{g.label.toUpperCase()} · {g.items.length}</T>
@@ -93,6 +95,7 @@ export default function Diary() {
                   <Poster path={e.poster_path} size="w154" width={54} radius={8} />
                   <View style={{ flex: 1, gap: 3 }}>
                     <T style={{ fontFamily: 'Inter_600SemiBold' }} numberOfLines={1}>{e.title}</T>
+                    {e.media_type === 'tv' ? <Badge text="Series" tone="amber" /> : null}
                     <T v="small">{formatDate(e.watched_on)}</T>
                     {e.rating ? <Stars value={e.rating} size={12} /> : null}
                     {e.note ? <T v="small" numberOfLines={2} style={{ fontStyle: 'italic' }}>“{e.note}”</T> : null}
@@ -108,6 +111,7 @@ export default function Diary() {
           <View style={{ flexDirection: 'row', gap: 14 }}>
             <Poster path={open.poster_path} size="w342" width={100} />
             <View style={{ flex: 1, gap: 6 }}>
+              {open.media_type === 'tv' ? <Badge text="Series" tone="amber" /> : null}
               <T v="muted">Watched {formatDate(open.watched_on)}</T>
               <Stars value={open.rating} size={20} />
               {(data ?? []).filter((x) => x.movie_id === open.movie_id).length > 1 && <Badge text={`Seen ${(data ?? []).filter((x) => x.movie_id === open.movie_id).length}×`} tone="amber" />}
@@ -116,7 +120,7 @@ export default function Diary() {
           </View>
           <Card style={{ backgroundColor: colors.bg }}><T style={{ lineHeight: 21 }}>{open.note || 'No note for this viewing.'}</T></Card>
           <View style={{ flexDirection: 'row', gap: 8 }}>
-            <Button small variant="secondary" icon="film-outline" onPress={() => { const id = open.tmdb_id; setOpen(null); router.push(`/movie/${id}`); }} />
+            <Button small variant="secondary" icon="film-outline" onPress={() => { const href = titleHref(open.tmdb_id, open.media_type); setOpen(null); router.push(href); }} />
             <Button style={{ flex: 1 }} small variant="secondary" icon="create-outline" title="Edit" onPress={() => { setEditing(open); setOpen(null); }} />
             <Button style={{ flex: 1 }} small variant="lavender" icon="refresh" title="Rewatch" onPress={() => { setRewatch(open); setOpen(null); }} />
             <Button small variant="danger" icon="trash-outline" onPress={() => remove(open)} />

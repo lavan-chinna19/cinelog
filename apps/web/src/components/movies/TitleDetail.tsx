@@ -2,10 +2,10 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { ArrowLeft, BookmarkPlus, Check, Clock, ExternalLink, Eye, Film, PenLine, Star } from 'lucide-react';
+import { ArrowLeft, BookmarkPlus, Check, Clock, ExternalLink, Eye, Film, Layers, PenLine, Star, Tv } from 'lucide-react';
 import {
-  backdropUrl, formatDate, formatRating, formatTmdbScore, posterUrl, releaseYear, rentOrBuy, resolveWikipediaUrl,
-  type BlogPost, type MediaType, type MovieDetails, type WatchProvider, type WatchProviders,
+  backdropUrl, formatDate, formatRating, formatTmdbScore, posterUrl, releaseYear, rentOrBuy, resolveWikipediaUrl, seasonsLabel, seriesStatusLabel,
+  type BlogPost, type MediaType, type MovieDetails, type SeasonSummary, type WatchProvider, type WatchProviders,
 } from '@cinelog/shared';
 import { getApi } from '@/lib/api';
 import { useAsync } from '@/lib/useAsync';
@@ -95,21 +95,46 @@ function BlogSection({ d }: { d: MovieDetails }) {
   );
 }
 
+/** Season list for a series: name, year, episode count. */
+function Seasons({ seasons }: { seasons: SeasonSummary[] }) {
+  if (!seasons.length) return null;
+  return (
+    <section className="space-y-3">
+      <h2 className="font-heading text-lg font-semibold">Seasons <span className="text-sm font-normal text-ink-muted">· {seasons.filter((x) => x.season_number > 0).length}</span></h2>
+      <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        {seasons.map((x) => (
+          <li key={x.season_number} className="flex items-center gap-3 rounded-2xl border border-line bg-surface/60 p-2.5">
+            <Poster path={x.poster_path} title={x.name} size="w92" className="w-10 shrink-0" />
+            <div className="min-w-0">
+              <p className="truncate text-sm font-medium">{x.name}</p>
+              <p className="text-xs text-ink-muted">{[x.air_date ? releaseYear(x.air_date) : null, `${x.episode_count} episode${x.episode_count === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</p>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export function TitleDetail({ tmdbId, mediaType = 'movie' }: { tmdbId: number; mediaType?: MediaType }) {
   const api = getApi();
   const toast = useToast();
   const details = useAsync(() => api.titles.details(tmdbId, mediaType), [tmdbId, mediaType]);
-  const mine = useAsync(() => api.titles.myStatus(tmdbId), [tmdbId]);
+  const mine = useAsync(() => api.titles.myStatus(tmdbId, mediaType), [tmdbId, mediaType]);
+  const isTv = mediaType === 'tv';
+  const noun = isTv ? 'Series' : 'Movie';
   const [logging, setLogging] = useState(false);
   const [adding, setAdding] = useState(false);
   useEffect(() => { if (details.data) document.title = `${details.data.title} · CineLog`; }, [details.data]);
 
   if (details.loading) return <div className="space-y-6"><Skeleton className="h-64" /><Skeleton className="h-40" /></div>;
-  if (details.error || !details.data) return <ErrorState message={details.error ?? 'Movie not found'} onRetry={() => details.reload()} />;
+  if (details.error || !details.data) return <ErrorState message={details.error ?? `${noun} not found`} onRetry={() => details.reload()} />;
   const d = details.data;
   const backdrop = backdropUrl(d.backdrop_path, 'w1280');
   const score = formatTmdbScore(d.vote_average);
   const lastRated = mine.data?.diary.find((x) => x.rating !== null);
+  const status = seriesStatusLabel(d.status);
+  const counts = seasonsLabel(d.number_of_seasons, d.number_of_episodes);
 
   async function addToWatchlist() {
     setAdding(true);
@@ -129,13 +154,22 @@ export function TitleDetail({ tmdbId, mediaType = 'movie' }: { tmdbId: number; m
         <div className="relative flex flex-col gap-6 p-5 sm:flex-row sm:p-8">
           <Poster path={d.poster_path} title={d.title} size="w500" priority className="w-40 shrink-0 self-center shadow-card sm:w-52 sm:self-start" />
           <div className="min-w-0 flex-1 space-y-3">
-            <h1 className="font-heading text-3xl font-bold tracking-tight sm:text-4xl">{d.title} <span className="font-normal text-ink-muted">{releaseYear(d.release_date)}</span></h1>
+            <h1 className="font-heading text-3xl font-bold tracking-tight sm:text-4xl">{d.title} <span className="font-normal text-ink-muted">{releaseYear(d.release_date)}{isTv && d.release_date ? `–${status === 'Ended' || status === 'Cancelled' ? releaseYear(d.last_air_date ?? null) : ''}` : ''}</span></h1>
+            {isTv && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="amber"><Tv className="h-3 w-3" /> Series</Badge>
+                {status && <Badge tone={status === 'Returning' || status === 'In production' ? 'success' : 'muted'}>{status}</Badge>}
+                {counts && <span className="inline-flex items-center gap-1 text-sm text-ink-muted"><Layers className="h-4 w-4" />{counts}</span>}
+              </div>
+            )}
             {d.tagline && <p className="font-accent text-lg italic text-lavender">{d.tagline}</p>}
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink-muted">
               {score && <span className="inline-flex items-center gap-1 text-amber"><Star className="h-4 w-4 fill-amber" />{score}<span className="text-ink-muted">/10 TMDB</span></span>}
-              {d.runtime ? <span className="inline-flex items-center gap-1"><Clock className="h-4 w-4" />{Math.floor(d.runtime / 60)}h {d.runtime % 60}m</span> : null}
-              {d.release_date && <span>{formatDate(d.release_date)}</span>}
+              {d.runtime ? <span className="inline-flex items-center gap-1"><Clock className="h-4 w-4" />{isTv ? `~${d.runtime}m per episode` : `${Math.floor(d.runtime / 60)}h ${d.runtime % 60}m`}</span> : null}
+              {d.release_date && <span>{isTv ? 'First aired ' : ''}{formatDate(d.release_date)}</span>}
               {d.directors.length > 0 && <span>Directed by <span className="text-ink">{d.directors.join(', ')}</span></span>}
+              {isTv && !!d.creators?.length && <span>Created by <span className="text-ink">{d.creators.join(', ')}</span></span>}
+              {isTv && !!d.networks?.length && <span>{d.networks.slice(0, 2).join(', ')}</span>}
             </div>
             <div className="flex flex-wrap gap-1.5">{d.genres.map((g) => <Badge key={g} tone="lavender">{g}</Badge>)}</div>
             <p className="max-w-3xl text-sm leading-relaxed">{d.overview ?? 'No overview available.'}</p>
@@ -157,6 +191,8 @@ export function TitleDetail({ tmdbId, mediaType = 'movie' }: { tmdbId: number; m
 
       <WhereToWatch providers={d.providers} />
 
+      {isTv && <Seasons seasons={d.seasons ?? []} />}
+
       {d.cast.length > 0 && (
         <section className="space-y-3">
           <h2 className="font-heading text-lg font-semibold">Cast</h2>
@@ -174,7 +210,7 @@ export function TitleDetail({ tmdbId, mediaType = 'movie' }: { tmdbId: number; m
 
       <BlogSection d={d} />
 
-      <p className="flex items-center gap-1.5 text-[11px] text-ink-muted"><Film className="h-3 w-3" /> Movie data from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+      <p className="flex items-center gap-1.5 text-[11px] text-ink-muted"><Film className="h-3 w-3" /> {noun} data from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
 
       <WatchedFormModal open={logging} onClose={() => setLogging(false)} title={`Log “${d.title}”`} submitLabel="Add to diary"
         onSubmit={async (v) => {
@@ -186,6 +222,7 @@ export function TitleDetail({ tmdbId, mediaType = 'movie' }: { tmdbId: number; m
   );
 }
 
-export function TitleNotFound() {
-  return <EmptyState title="Movie not found" body="That link doesn't point to a movie." />;
+export function TitleNotFound({ mediaType = 'movie' }: { mediaType?: MediaType }) {
+  const noun = mediaType === 'tv' ? 'series' : 'movie';
+  return <EmptyState title={`${noun[0].toUpperCase()}${noun.slice(1)} not found`} body={`That link doesn't point to a ${noun}.`} />;
 }

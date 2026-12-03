@@ -2,13 +2,13 @@
 import { useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { ArrowDownUp, BookOpen, CalendarDays, ChevronLeft, ChevronRight, Film, LayoutGrid, List, Pencil, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
-import { calendarMonth, filterByRange, formatDate, groupByMonth, inMonth, MONTHS, type DiaryEntry, type Range } from '@cinelog/shared';
+import { calendarMonth, filterByMedia, filterByRange, formatDate, groupByMonth, inMonth, MONTHS, type DiaryEntry, type MediaFilter, type Range } from '@cinelog/shared';
 import { getApi } from '@/lib/api';
 import { useAsync } from '@/lib/useAsync';
 import { QuickAddModal } from '@/components/movies/QuickAddModal';
 import { WatchedFormModal } from '@/components/movies/WatchedForm';
 import Link from 'next/link';
-import { MovieCard, PosterGrid, movieHref } from '@/components/movies/MovieCard';
+import { MovieCard, PosterGrid, SeriesBadge, movieHref } from '@/components/movies/MovieCard';
 import { Badge, Button, EmptyState, ErrorState, Input, Modal, PageHeader, Poster, PosterGridSkeleton, Select, StarRating, Tabs, useToast } from '@/components/ui';
 
 type Scope = Range | 'custom';
@@ -20,6 +20,7 @@ export default function DiaryPage() {
   const toast = useToast();
   const now = new Date();
   const [scope, setScope] = useState<Scope>('all');
+  const [media, setMedia] = useState<MediaFilter>('all');
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [year, setYear] = useState(now.getFullYear());
   const [search, setSearch] = useState('');
@@ -34,12 +35,12 @@ export default function DiaryPage() {
   const { data, error, loading, reload, setData } = useAsync(() => api.diary.all(), []);
 
   const filtered = useMemo(() => {
-    let r = data ?? [];
+    let r = filterByMedia(data ?? [], media, (e) => e.media_type);
     if (scope === 'custom') r = r.filter((e) => inMonth(e.watched_on, year, month));
     else r = filterByRange(r, scope);
     if (search.trim()) r = r.filter((e) => e.title.toLowerCase().includes(search.trim().toLowerCase()));
     return asc ? [...r].reverse() : r; // data is sorted newest first
-  }, [data, scope, month, year, search, asc]);
+  }, [data, media, scope, month, year, search, asc]);
 
   const years = useMemo(() => {
     const ys = new Set((data ?? []).map((e) => Number(e.watched_on.slice(0, 4)))); ys.add(now.getFullYear());
@@ -53,12 +54,12 @@ export default function DiaryPage() {
   }
 
   const shown = filtered.slice(0, limit);
-  const cells = calendarMonth(data ?? [], cal.y, cal.m);
+  const cells = calendarMonth(filterByMedia(data ?? [], media, (e) => e.media_type), cal.y, cal.m);
 
   return (
     <div>
-      <PageHeader title="Watched Movies" subtitle="Your personal movie diary — every viewing, every memory."
-        action={<Button onClick={() => setAdding(true)}><Plus className="h-4 w-4" /> Log a movie</Button>} />
+      <PageHeader title="Watched" subtitle="Your personal diary of movies and series — every viewing, every memory."
+        action={<Button onClick={() => setAdding(true)}><Plus className="h-4 w-4" /> Log a title</Button>} />
 
       <div className="mb-4 flex flex-col gap-3 xl:flex-row xl:items-center">
         <Tabs<Scope> value={scope} onChange={(s) => { setScope(s); setLimit(PAGE); }} tabs={[
@@ -71,6 +72,7 @@ export default function DiaryPage() {
           </div>
         )}
       </div>
+      <div className="mb-4"><Tabs<MediaFilter> value={media} onChange={(m) => { setMedia(m); setLimit(PAGE); }} tabs={[{ id: 'all', label: 'All' }, { id: 'movie', label: 'Movies' }, { id: 'tv', label: 'Series' }]} /></div>
       <div className="mb-6 flex gap-2">
         <div className="flex-1"><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search your diary…" icon={<Search className="h-4 w-4" />} aria-label="Search diary" /></div>
         <Button variant="secondary" className="h-11" onClick={() => setAsc(!asc)} title="Sort by watched date"><ArrowDownUp className="h-4 w-4" /><span className="hidden sm:inline">{asc ? 'Oldest' : 'Newest'}</span></Button>
@@ -103,9 +105,9 @@ export default function DiaryPage() {
         </div>
       ) : filtered.length === 0 ? (
         data?.length ? <EmptyState icon={<Search className="h-7 w-7" />} title="Nothing in this period" body="Try another range or search term." />
-          : <EmptyState icon={<BookOpen className="h-7 w-7" />} title="Start your movie diary" body="Mark a watchlist movie as watched, or log one you saw recently." action={<Button onClick={() => setAdding(true)}>Log a movie</Button>} />
+          : <EmptyState icon={<BookOpen className="h-7 w-7" />} title="Start your diary" body="Mark a watchlist title as watched, or log a movie or series you saw recently." action={<Button onClick={() => setAdding(true)}>Log a title</Button>} />
       ) : view === 'grid' ? (
-        <PosterGrid>{shown.map((e) => <MovieCard key={e.id} title={e.title} poster={e.poster_path} date={formatDate(e.watched_on)} rating={e.rating} onClick={() => setOpen(e)} />)}</PosterGrid>
+        <PosterGrid>{shown.map((e) => <MovieCard key={e.id} title={e.title} poster={e.poster_path} date={formatDate(e.watched_on)} rating={e.rating} onClick={() => setOpen(e)} mediaType={e.media_type} />)}</PosterGrid>
       ) : (
         <div className="space-y-8">
           {groupByMonth(shown).map((g) => (
@@ -118,7 +120,7 @@ export default function DiaryPage() {
                     <button onClick={() => setOpen(e)} className="flex w-full gap-3 rounded-2xl border border-line bg-surface/60 p-3 text-left hover:border-amber/40">
                       <Poster path={e.poster_path} title={e.title} size="w154" className="w-14 shrink-0" />
                       <div className="min-w-0 flex-1">
-                        <p className="font-medium">{e.title}</p>
+                        <p className="font-medium">{e.title} <SeriesBadge mediaType={e.media_type} /></p>
                         <p className="text-xs text-ink-muted">{formatDate(e.watched_on)}</p>
                         {e.rating ? <StarRating value={e.rating} size={13} /> : null}
                         {e.note && <p className="mt-1 line-clamp-2 text-xs italic text-ink-muted">“{e.note}”</p>}
@@ -140,13 +142,13 @@ export default function DiaryPage() {
             <div className="flex flex-col gap-5 sm:flex-row">
               <Poster path={open.poster_path} title={open.title} size="w500" className="w-40 shrink-0 self-center sm:self-start" />
               <div className="flex-1 space-y-3">
-                <p className="text-sm text-ink-muted">Watched on <span className="text-ink">{formatDate(open.watched_on)}</span>{views > 1 && <> · seen {views}×</>}</p>
+                <p className="text-sm text-ink-muted">{open.media_type === 'tv' ? <><SeriesBadge mediaType="tv" /> </> : null}Watched on <span className="text-ink">{formatDate(open.watched_on)}</span>{views > 1 && <> · seen {views}×</>}</p>
                 <StarRating value={open.rating} size={22} />
                 {open.movie?.genres?.length ? <div className="flex flex-wrap gap-1.5">{open.movie.genres.map((g) => <Badge key={g}>{g}</Badge>)}</div> : null}
                 {open.recommender && <Badge tone="lavender">Recommended by @{open.recommender.username}</Badge>}
                 <div className="rounded-2xl border border-line bg-bg/50 p-4 text-sm leading-relaxed">{open.note ? <span className="whitespace-pre-wrap">{open.note}</span> : <span className="text-ink-muted">No note for this viewing.</span>}</div>
                 <div className="flex flex-wrap gap-2">
-                  <Link href={movieHref(open.tmdb_id)}><Button variant="secondary"><Film className="h-4 w-4" /> Movie page</Button></Link>
+                  <Link href={movieHref(open.tmdb_id, open.media_type)}><Button variant="secondary"><Film className="h-4 w-4" /> {open.media_type === 'tv' ? 'Series page' : 'Movie page'}</Button></Link>
                   <Button variant="secondary" onClick={() => { setEditing(open); setOpen(null); }}><Pencil className="h-4 w-4" /> Edit</Button>
                   <Button variant="lavender" onClick={() => { setRewatching(open); setOpen(null); }}><RotateCcw className="h-4 w-4" /> Log rewatch</Button>
                   <Button variant="danger" onClick={() => remove(open)}><Trash2 className="h-4 w-4" /> Delete</Button>

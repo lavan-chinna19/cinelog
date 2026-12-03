@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, Switch, View } from 'react-native';
-import { BLOG_LIMITS, colors, timeAgo, validateBlogPost, type BlogPost, type TmdbMovie } from '@cinelog/shared';
+import { BLOG_LIMITS, colors, timeAgo, titleHref, validateBlogPost, type BlogPost, type TmdbMovie } from '@cinelog/shared';
 import { api } from '@/lib/supabase';
 import { useToast } from './toast';
 import { Avatar, Badge, Button, Card, Field, Poster, Sheet, T } from './ui';
@@ -17,7 +17,7 @@ export function BlogPostCard({ post, mine, showMovie, onEdit, onDelete }: {
     <Card style={{ gap: 10 }}>
       <View style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
         {showMovie
-          ? <Pressable onPress={() => router.push(`/movie/${post.tmdb_id}`)}><Poster path={post.poster_path} size="w154" width={44} radius={6} /></Pressable>
+          ? <Pressable onPress={() => router.push(titleHref(post.tmdb_id, post.media_type))}><Poster path={post.poster_path} size="w154" width={44} radius={6} /></Pressable>
           : post.author ? <Pressable onPress={() => router.push(`/user/${post.author!.username}`)}><Avatar url={post.author.avatar_url} name={post.author.username} size={34} /></Pressable> : null}
         <View style={{ flex: 1, gap: 2 }}>
           <T v="h3">{post.post_title}</T>

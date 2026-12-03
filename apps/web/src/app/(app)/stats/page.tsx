@@ -1,7 +1,7 @@
 'use client';
 import { useMemo, useState } from 'react';
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis, Area, AreaChart } from 'recharts';
-import { BarChart3, CalendarDays, Clock, Flame, Star, Trophy } from 'lucide-react';
+import { BarChart3, CalendarDays, Clock, Film, Flame, Star, Trophy, Tv } from 'lucide-react';
 import { colors, computeStats, type Range } from '@cinelog/shared';
 import { getApi } from '@/lib/api';
 import { useAsync } from '@/lib/useAsync';
@@ -28,7 +28,7 @@ export default function StatsPage() {
   const api = getApi();
   const [range, setRange] = useState<Range>('all');
   const { data, error, loading, reload } = useAsync(() => api.diary.all(), []);
-  const s = useMemo(() => computeStats((data ?? []).map((e) => ({ watched_on: e.watched_on, rating: e.rating, genres: e.movie?.genres, runtime: e.movie?.runtime })), range), [data, range]);
+  const s = useMemo(() => computeStats((data ?? []).map((e) => ({ watched_on: e.watched_on, rating: e.rating, genres: e.movie?.genres, runtime: e.movie?.runtime, media_type: e.media_type })), range), [data, range]);
   const scopedCount = range === 'all' ? s.total : range === 'week' ? s.thisWeek : range === 'month' ? s.thisMonth : s.thisYear;
 
   return (
@@ -37,7 +37,7 @@ export default function StatsPage() {
         <Tabs<Range> value={range} onChange={setRange} tabs={[{ id: 'week', label: 'Week' }, { id: 'month', label: 'Month' }, { id: 'year', label: 'Year' }, { id: 'all', label: 'All time' }]} />} />
       {error && <ErrorState message={error} onRetry={() => reload()} />}
       {loading ? <div className="grid gap-4 md:grid-cols-2"><Skeleton className="h-28" /><Skeleton className="h-28" /><Skeleton className="h-72" /><Skeleton className="h-72" /></div>
-        : !data?.length ? <EmptyState icon={<BarChart3 className="h-7 w-7" />} title="No stats yet" body="Your charts appear once you've logged a few movies." action={<Link href="/watchlist"><Button>Go to watchlist</Button></Link>} />
+        : !data?.length ? <EmptyState icon={<BarChart3 className="h-7 w-7" />} title="No stats yet" body="Your charts appear once you've logged a few movies or series." action={<Link href="/watchlist"><Button>Go to watchlist</Button></Link>} />
         : (
         <div className="space-y-6">
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
@@ -57,7 +57,7 @@ export default function StatsPage() {
                     <BarChart data={range === 'week' || range === 'month' ? s.daily : s.monthly}>
                       <XAxis dataKey="label" stroke={colors.textMuted} fontSize={11} tickLine={false} axisLine={false} interval="preserveStartEnd" />
                       <YAxis allowDecimals={false} stroke={colors.textMuted} fontSize={11} tickLine={false} axisLine={false} width={28} />
-                      <Tooltip {...tip} formatter={(v) => [v, 'Movies']} />
+                      <Tooltip {...tip} formatter={(v) => [v, 'Titles']} />
                       <Bar dataKey="count" radius={[6, 6, 0, 0]} fill={colors.amber} />
                     </BarChart>
                   </ResponsiveContainer>
@@ -95,7 +95,7 @@ export default function StatsPage() {
                     <defs><linearGradient id="lav" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={colors.lavender} stopOpacity={0.5} /><stop offset="100%" stopColor={colors.lavender} stopOpacity={0} /></linearGradient></defs>
                     <XAxis dataKey="label" stroke={colors.textMuted} fontSize={11} tickLine={false} axisLine={false} />
                     <YAxis allowDecimals={false} stroke={colors.textMuted} fontSize={11} tickLine={false} axisLine={false} width={28} />
-                    <Tooltip {...tip} formatter={(v) => [v, 'Movies']} />
+                    <Tooltip {...tip} formatter={(v) => [v, 'Titles']} />
                     <Area type="monotone" dataKey="count" stroke={colors.lavender} strokeWidth={2} fill="url(#lav)" />
                   </AreaChart>
                 </ResponsiveContainer>
@@ -103,8 +103,10 @@ export default function StatsPage() {
             </Card>
             <Card title="In this range">
               <div className="grid grid-cols-2 gap-3">
-                <Kpi icon={Trophy} label="Movies" value={scopedCount} />
-                <Kpi icon={Clock} label="Time watched" value={`${Math.floor(s.minutesWatched / 60)}h ${s.minutesWatched % 60}m`} />
+                <Kpi icon={Trophy} label="Titles" value={scopedCount} />
+                <Kpi icon={Film} label="Movies" value={s.movies} />
+                <Kpi icon={Tv} label="Series" value={s.series} />
+                <Kpi icon={Clock} label="Time watched (movies)" value={`${Math.floor(s.minutesWatched / 60)}h ${s.minutesWatched % 60}m`} sub={s.series ? 'Series aren’t counted: they’re logged per series, not per episode.' : undefined} />
                 <Kpi icon={Star} label="Average rating" value={s.averageRating ? `${s.averageRating} / 5` : '—'} />
                 <Kpi icon={BarChart3} label="Top genre" value={s.genres[0]?.genre ?? '—'} />
               </div>

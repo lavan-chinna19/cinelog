@@ -57,6 +57,7 @@ function Gate() {
       <Stack.Screen name="chat/[id]" options={{ title: '' }} />
       <Stack.Screen name="user/[username]" options={{ title: 'Profile' }} />
       <Stack.Screen name="movie/[id]" options={{ title: '' }} />
+      <Stack.Screen name="tv/[id]" options={{ title: '' }} />
       <Stack.Screen name="stats" options={{ title: 'Statistics' }} />
       <Stack.Screen name="profile" options={{ title: 'My Profile' }} />
       <Stack.Screen name="settings" options={{ title: 'Settings' }} />

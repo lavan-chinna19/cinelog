@@ -22,19 +22,25 @@ export type ProfileLite = Pick<Profile, 'id' | 'username' | 'avatar_url'>;
 export interface Movie {
   id: string;
   tmdb_id: number;
+  /** 'movie' or 'tv' (series). (tmdb_id, media_type) is a title's identity: TMDB movie and TV ids collide. */
+  media_type?: MediaType;
   title: string;
   release_date: string | null;
   poster_path: string | null;
   backdrop_path: string | null;
   overview: string | null;
   genres: string[];
+  /** Movies: minutes. Series: typical episode length in minutes (when TMDB has it). */
   runtime: number | null;
+  number_of_seasons?: number | null;
+  number_of_episodes?: number | null;
 }
 
 export interface WatchlistEntry {
   id: string;
   user_id: string;
   movie_id: string;
+  media_type?: MediaType;
   status: WatchlistStatus;
   recommended_by: string | null;
   recommendation_id: string | null;
@@ -48,6 +54,7 @@ export interface DiaryEntry {
   user_id: string;
   movie_id: string;
   tmdb_id: number;
+  media_type?: MediaType;
   title: string;
   poster_path: string | null;
   watched_on: string; // YYYY-MM-DD
@@ -55,7 +62,7 @@ export interface DiaryEntry {
   note: string | null;
   recommended_by: string | null;
   created_at: string;
-  movie?: Pick<Movie, 'genres' | 'runtime' | 'release_date'> | null;
+  movie?: Pick<Movie, 'genres' | 'runtime' | 'release_date'> & Partial<Pick<Movie, 'media_type' | 'number_of_seasons' | 'number_of_episodes'>> | null;
   recommender?: ProfileLite | null;
 }
 
@@ -87,6 +94,7 @@ export interface Recommendation {
   sender_id: string;
   recipient_id: string;
   movie_id: string;
+  media_type?: MediaType;
   message: string | null;
   watchlist_id: string | null;
   accepted_at: string | null;
@@ -122,6 +130,8 @@ export interface ProfileSummary {
   can_view_activity: boolean;
   friends_count: number;
   watched_count: number | null;
+  watched_movies_count?: number | null;
+  watched_series_count?: number | null;
   watchlist_count: number | null;
   favourite_genres: string[] | null;
   friendship: { id: string; status: 'pending' | 'accepted'; direction: 'incoming' | 'outgoing' } | null;
@@ -132,7 +142,7 @@ export type MediaType = 'movie' | 'tv';
 /** TMDB search result, normalised. */
 export interface TmdbMovie {
   tmdb_id: number;
-  /** 'movie' unless it came from a TV endpoint (Phase 2). */
+  /** 'movie' or 'tv' (series). */
   media_type?: MediaType;
   /** TMDB community score, 0–10. */
   vote_average?: number | null;
@@ -143,7 +153,13 @@ export interface TmdbMovie {
   overview: string | null;
   genres: string[];
   runtime: number | null;
+  /** Series only, when known (details calls; search results don't include it). */
+  number_of_seasons?: number | null;
+  number_of_episodes?: number | null;
 }
+
+/** Which kind of title a search covers. */
+export type SearchKind = MediaType | 'all';
 
 export interface Page<T> { items: T[]; page: number; hasMore: boolean }
 
@@ -161,10 +177,24 @@ export interface WatchProviders {
   free: WatchProvider[];
 }
 
+export interface SeasonSummary {
+  season_number: number;
+  name: string;
+  air_date: string | null;
+  episode_count: number;
+  poster_path: string | null;
+}
+
 export interface MovieDetails extends TmdbMovie {
   tagline: string | null;
   cast: CastMember[];
   directors: string[];
+  /** Series only: "Returning Series", "Ended", "Canceled", "In Production"… (TMDB wording). */
+  status?: string | null;
+  creators?: string[];
+  networks?: string[];
+  seasons?: SeasonSummary[];
+  last_air_date?: string | null;
   imdb_id: string | null;
   wikidata_id: string | null;
   providers: WatchProviders | null;

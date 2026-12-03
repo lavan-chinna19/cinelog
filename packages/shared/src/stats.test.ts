@@ -278,3 +278,119 @@ describe('blog post validation', () => {
     expect(validateBlogPost({ post_title: 'Great', body: 'Loved it' })).toBeNull();
   });
 });
+
+// ───────────── Phase 2: TV series ─────────────
+import { filterByMedia, mediaLabel, seasonsLabel, seriesStatusLabel, titleHref, titleKey } from './media';
+import { interleaveTitles } from './suggestions';
+import { isTitleResult } from './tmdb';
+
+const tv = (id: number, title = `S${id}`, vote = 7): TmdbMovie => ({ ...mv(id, title, vote), media_type: 'tv' });
+
+describe('series: identity + helpers', () => {
+  it('keys and links include the media type (ids collide)', () => {
+    expect(titleKey('tv', 1399)).toBe('tv:1399');
+    expect(titleKey(undefined, 1399)).toBe('movie:1399');
+    expect(titleHref(1399, 'tv')).toBe('/tv/1399');
+    expect(titleHref(27205)).toBe('/movie/27205');
+    expect(titleHref(5, null)).toBe('/movie/5');
+    expect(mediaLabel('tv')).toBe('Series');
+    expect(mediaLabel(undefined)).toBe('Movie');
+  });
+  it('filters All / Movies / Series (rows without a type are movies)', () => {
+    const rows = [{ t: 'movie' as const }, { t: 'tv' as const }, { t: undefined }];
+    expect(filterByMedia(rows, 'all', (r) => r.t)).toHaveLength(3);
+    expect(filterByMedia(rows, 'movie', (r) => r.t)).toHaveLength(2);
+    expect(filterByMedia(rows, 'tv', (r) => r.t)).toEqual([{ t: 'tv' }]);
+  });
+  it('labels status and seasons', () => {
+    expect(seriesStatusLabel('Returning Series')).toBe('Returning');
+    expect(seriesStatusLabel('Ended')).toBe('Ended');
+    expect(seriesStatusLabel('Canceled')).toBe('Cancelled');
+    expect(seriesStatusLabel(null)).toBeNull();
+    expect(seasonsLabel(8, 73)).toBe('8 seasons · 73 episodes');
+    expect(seasonsLabel(1, 1)).toBe('1 season · 1 episode');
+    expect(seasonsLabel(null, null)).toBe('');
+  });
+});
+
+describe('series: TMDB normalisation', () => {
+  it('normalises TV search results (first air date, TV genres, no seasons in search)', () => {
+    const t = normaliseTmdb({ id: 1668, name: 'Friends', first_air_date: '1994-09-22', genre_ids: [35, 10765, 99999] }, 'tv');
+    expect(t).toMatchObject({ media_type: 'tv', title: 'Friends', release_date: '1994-09-22', genres: ['Comedy', 'Sci-Fi & Fantasy'] });
+    expect(t.number_of_seasons).toBeNull();
+  });
+  it('multi-search keeps only movies and series', () => {
+    expect([{ media_type: 'movie' }, { media_type: 'tv' }, { media_type: 'person' }, {}].filter(isTitleResult)).toHaveLength(2);
+  });
+  it('normalises full series details: status, seasons (specials last), creators, aggregate cast, episode runtime', () => {
+    const d = normaliseDetails({
+      id: 1399, name: 'Game of Thrones', first_air_date: '2011-04-17', last_air_date: '2019-05-19', status: 'Ended',
+      number_of_seasons: 8, number_of_episodes: 73, episode_run_time: [], last_episode_to_air: { runtime: 80 },
+      genres: [{ id: 10765, name: 'Sci-Fi & Fantasy' }], created_by: [{ name: 'David Benioff' }, { name: 'D. B. Weiss' }], networks: [{ name: 'HBO' }],
+      seasons: [
+        { season_number: 0, name: 'Specials', air_date: '2010-12-05', episode_count: 14 },
+        { season_number: 2, name: 'Season 2', air_date: '2012-04-01', episode_count: 10 },
+        { season_number: 1, name: 'Season 1', air_date: '2011-04-17', episode_count: 10, poster_path: '/s1.jpg' },
+      ],
+      aggregate_credits: { cast: [{ id: 22970, name: 'Peter Dinklage', profile_path: '/p.jpg', roles: [{ character: 'Tyrion Lannister' }] }] },
+      external_ids: { wikidata_id: 'Q23572' },
+      'watch/providers': { results: { IN: { flatrate: [{ provider_id: 122, provider_name: 'JioHotstar', logo_path: '/h.jpg' }] } } },
+    }, 'tv');
+    expect(d.media_type).toBe('tv');
+    expect(d.status).toBe('Ended');
+    expect(d.number_of_seasons).toBe(8); expect(d.number_of_episodes).toBe(73);
+    expect(d.runtime).toBe(80);
+    expect(d.creators).toEqual(['David Benioff', 'D. B. Weiss']);
+    expect(d.networks).toEqual(['HBO']);
+    expect(d.seasons!.map((x) => x.season_number)).toEqual([1, 2, 0]);
+    expect(d.seasons![0]).toEqual({ season_number: 1, name: 'Season 1', air_date: '2011-04-17', episode_count: 10, poster_path: '/s1.jpg' });
+    expect(d.cast[0]).toEqual({ id: 22970, name: 'Peter Dinklage', character: 'Tyrion Lannister', profile_path: '/p.jpg' });
+    expect(d.directors).toEqual([]);
+    expect(d.providers?.stream[0].provider_name).toBe('JioHotstar');
+  });
+  it('movie details carry no series fields', () => {
+    const d = normaliseDetails({ id: 1, title: 'X', runtime: 100 }, 'movie');
+    expect(d.seasons).toBeUndefined(); expect(d.runtime).toBe(100);
+  });
+  it('Wikipedia fallback for a series searches "<name> (TV series)"', async () => {
+    expect((await resolveWikipediaUrl({ wikidataId: null, title: 'Panchayat', mediaType: 'tv' })).url).toBe('https://en.wikipedia.org/w/index.php?search=Panchayat%20(TV%20series)');
+  });
+});
+
+describe('series: For You mixes movies and series', () => {
+  it('seeds can be series; results dedupe by (media_type, id), so movie 1399 ≠ series 1399', () => {
+    const seeds = pickSeeds([
+      { tmdb_id: 1396, media_type: 'tv', title: 'Breaking Bad', rating: 5, watched_on: '2026-11-20' },
+      { tmdb_id: 1396, media_type: 'movie', title: 'Some movie 1396', rating: 4, watched_on: '2026-11-19' },
+    ], 5);
+    expect(seeds.map((s) => `${s.media_type}:${s.tmdb_id}`)).toEqual(['tv:1396', 'movie:1396']);
+    const out = mergeSuggestions([
+      { seed: seeds[0], results: [tv(1399, 'Game of Thrones'), tv(60059, 'Better Call Saul'), mv(1396)] },
+      { seed: seeds[1], results: [mv(1399, 'Movie 1399'), tv(60059, 'Better Call Saul')] },
+    ], new Set(['tv:1399']), 12);
+    expect(out.map((s) => titleKey(s.media_type, s.tmdb_id))).toEqual(['tv:60059', 'movie:1399']);
+    expect(out[0].because).toEqual(['Breaking Bad', 'Some movie 1396']);
+    // movie 1396 is a seed → excluded; series 1399 excluded; movie 1399 kept
+  });
+  it('a bare number in exclude still means a movie (older callers)', () => {
+    const seed = { tmdb_id: 9, title: 'S', weight: 1, media_type: 'movie' as const };
+    const out = mergeSuggestions([{ seed, results: [mv(10), tv(10)] }], new Set([10]), 12);
+    expect(out.map((s) => s.media_type)).toEqual(['tv']);
+  });
+  it('trending fallback interleaves movies and series without duplicates', () => {
+    const out = interleaveTitles([[mv(1), mv(2), mv(3)], [tv(1), tv(5)]], new Set(['movie:2']), 4);
+    expect(out.map((m) => titleKey(m.media_type, m.tmdb_id))).toEqual(['movie:1', 'tv:1', 'tv:5', 'movie:3']);
+  });
+});
+
+describe('series: stats split', () => {
+  it('counts movies vs series and leaves series out of time watched', () => {
+    const s = computeStats([
+      { watched_on: '2026-11-03', rating: 4, runtime: 120, media_type: 'movie' },
+      { watched_on: '2026-11-02', rating: 5, runtime: 50, media_type: 'tv' },
+      { watched_on: '2026-11-01', rating: null, runtime: 90 },
+    ], 'all', NOW);
+    expect(s.movies).toBe(2); expect(s.series).toBe(1); expect(s.total).toBe(3);
+    expect(s.minutesWatched).toBe(210);
+  });
+});

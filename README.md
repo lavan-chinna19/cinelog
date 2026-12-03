@@ -28,6 +28,7 @@ cinelog/
     ├── migrations/20261103000000_init.sql   # schema, RLS, RPCs, triggers, storage, realtime
     ├── migrations/20261103010000_guest_mode.sql
     ├── migrations/20261203000000_features_phase1.sql  # half-star ratings, blog_posts
+    ├── migrations/20261204000000_tv_series.sql        # Phase 2: TV series (media_type, (tmdb_id, media_type) identity)
     ├── functions/tmdb/                      # TMDB proxy (API key stays server-side)
     ├── functions/username-login/            # username → email lookup with the service role (server-side only)
     └── tests/rls.test.mjs                   # end-to-end DB/RLS test on real Postgres (PGlite)
@@ -58,6 +59,7 @@ cinelog/
 | Home search + For You (Phase 1) | Search bar on Home (poster, year, TMDB rating, 3-line overview). **For You**: up to 5 recent diary titles (rated ≥ 3.5★ first, then unrated) seed TMDB recommendations, merged + scored, watched/watchlisted titles excluded, top 12; trending as a fallback |
 | Half-star ratings (Phase 1) | 0.5–5 in half steps (`numeric(2,1)` + check). Tap the left half of a star for ½. Stats averages handle halves |
 | Blog posts (Phase 1) | Write / edit / delete a post about a movie from its page, spoiler posts blurred until tapped. Visibility follows the author's profile privacy (public → everyone signed in, friends → accepted friends, private → only the author); guests can't post. Listed on the movie page and the author's profile. `media_type` column ready for TV (Phase 2) |
+| TV series (Phase 2) | Web series, sitcoms and TV shows alongside movies. Home search has an **All / Movies / Series** toggle (TMDB multi-search, people filtered out); results show a Series badge, first-air year and overview. **Series page** `/tv/[id]` (web) and `tv/[id]` (mobile), sharing the movie page component: overview, genres, status (Returning / Ended…), seasons + episodes count, season list (name, year, episodes), creators, cast across all seasons (aggregate credits), Wikipedia (Wikidata, fallback search "<name> (TV series)"), Where to watch (India), watchlist + log watched (series-level; no episode tracking), half-star rating, blog posts (`media_type='tv'`). Watchlist and diary show a Series badge with an All / Movies / Series filter and link to the right page. For You seeds can be movies or series (matching TMDB recommendations endpoint), mixed and deduped by (media_type, id). Stats split movies vs series; **time watched counts movies only** (a series log is one entry, not per episode). Chat recommendations support series. DB: `media_type` on the title cache, watchlist, diary and recommendations (trigger-maintained, not client-writable); the cache is unique on **(tmdb_id, media_type)** because TMDB movie and TV ids collide; `upsert_movie(…, p_media_type default 'movie')` keeps older apps working |
 
 ---
 

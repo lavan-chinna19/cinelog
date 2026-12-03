@@ -9,12 +9,13 @@ import type {
 } from './types';
 import type { TmdbService } from './tmdb';
 import { isValidRating } from './ratings';
-import { mergeSuggestions, pickSeeds, type Suggestion } from './suggestions';
+import { interleaveTitles, mergeSuggestions, pickSeeds, type Suggestion } from './suggestions';
+import { titleKey, type MediaFilter } from './media';
 import { validateBlogPost, validateEmail, validatePassword, validateUsername } from './validation';
 
 const LITE = 'id, username, avatar_url';
-const MOVIE = 'id, tmdb_id, title, release_date, poster_path, backdrop_path, overview, genres, runtime';
-const REC_SELECT = `id, sender_id, recipient_id, movie_id, message, watchlist_id, accepted_at, created_at,
+const MOVIE = 'id, tmdb_id, media_type, title, release_date, poster_path, backdrop_path, overview, genres, runtime, number_of_seasons, number_of_episodes';
+const REC_SELECT = `id, sender_id, recipient_id, movie_id, media_type, message, watchlist_id, accepted_at, created_at,
   movie:movies(${MOVIE}), sender:profiles!movie_recommendations_sender_id_fkey(${LITE})`;
 
 export class ApiError extends Error {}
@@ -171,32 +172,40 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
 
   // ───────────────────────── Movies ─────────────────────────
   const movies = {
-    /** Cache a TMDB movie (enriching runtime/genres via details when available) and return its uuid. */
+    /**
+     * Cache a TMDB movie or series (enriching runtime/genres/season counts via details when missing)
+     * and return its uuid. The cache is keyed by (tmdb_id, media_type).
+     */
     async ensure(m: TmdbMovie): Promise<string> {
+      const type: MediaType = m.media_type ?? 'movie';
       let movie = m;
-      if (tmdb && (m.runtime == null || !m.genres.length)) {
-        try { movie = { ...m, ...(await tmdb.details(m.tmdb_id)) }; } catch { /* best effort */ }
+      const needs = m.runtime == null || !m.genres.length || (type === 'tv' && m.number_of_seasons == null);
+      if (tmdb && needs) {
+        try { movie = { ...m, ...(await tmdb.details(m.tmdb_id, type)), media_type: type }; } catch { /* best effort */ }
       }
       return unwrap(await supabase.rpc('upsert_movie', {
         p_tmdb_id: movie.tmdb_id, p_title: movie.title, p_release_date: movie.release_date,
         p_poster_path: movie.poster_path, p_backdrop_path: movie.backdrop_path,
         p_overview: movie.overview, p_genres: movie.genres, p_runtime: movie.runtime,
+        p_media_type: type,
+        p_number_of_seasons: type === 'tv' ? movie.number_of_seasons ?? null : null,
+        p_number_of_episodes: type === 'tv' ? movie.number_of_episodes ?? null : null,
       })) as string;
     },
   };
 
   const titles = {
-    /** Everything the movie page shows from TMDB (one proxied request). */
+    /** Everything the movie / series page shows from TMDB (one proxied request). */
     async details(tmdbId: number, mediaType: MediaType = 'movie') {
       if (!tmdb) throw new ApiError('Movie service is unavailable right now.');
       return tmdb.full(tmdbId, mediaType, 'IN');
     },
     /** The signed-in user's relationship to a title: watchlist entry + diary entries. */
-    async myStatus(tmdbId: number): Promise<{ watchlist: { id: string; status: WatchlistStatus } | null; diary: { id: string; watched_on: string; rating: number | null }[] }> {
+    async myStatus(tmdbId: number, mediaType: MediaType = 'movie'): Promise<{ watchlist: { id: string; status: WatchlistStatus } | null; diary: { id: string; watched_on: string; rating: number | null }[] }> {
       const me = await uid();
       const [m, d] = await Promise.all([
-        supabase.from('movies').select('id').eq('tmdb_id', tmdbId).maybeSingle(),
-        supabase.from('watch_history').select('id, watched_on, rating').eq('user_id', me).eq('tmdb_id', tmdbId).order('watched_on', { ascending: false }),
+        supabase.from('movies').select('id').eq('tmdb_id', tmdbId).eq('media_type', mediaType).maybeSingle(),
+        supabase.from('watch_history').select('id, watched_on, rating').eq('user_id', me).eq('tmdb_id', tmdbId).eq('media_type', mediaType).order('watched_on', { ascending: false }),
       ]);
       const movieRow = unwrap(m) as { id: string } | null;
       const wl = movieRow
@@ -207,14 +216,15 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
   };
 
   // ───────────────────────── Watchlist ─────────────────────────
-  const WL_SELECT = `id, user_id, movie_id, status, recommended_by, recommendation_id, created_at,
+  const WL_SELECT = `id, user_id, movie_id, media_type, status, recommended_by, recommendation_id, created_at,
     movie:movies(${MOVIE}), recommender:profiles!watchlist_recommended_by_fkey(${LITE})`;
 
   const watchlist = {
-    async list(opts: { userId?: string; sort?: WatchlistSort; status?: WatchlistStatus | 'all'; search?: string } = {}): Promise<WatchlistEntry[]> {
+    async list(opts: { userId?: string; sort?: WatchlistSort; status?: WatchlistStatus | 'all'; search?: string; mediaType?: MediaFilter } = {}): Promise<WatchlistEntry[]> {
       const userId = opts.userId ?? (await uid());
       let q = supabase.from('watchlist').select(WL_SELECT).eq('user_id', userId);
       if (opts.status && opts.status !== 'all') q = q.eq('status', opts.status);
+      if (opts.mediaType && opts.mediaType !== 'all') q = q.eq('media_type', opts.mediaType);
       let rows = unwrap(await q.order('created_at', { ascending: false }).limit(500)) as unknown as WatchlistEntry[];
       if (opts.search?.trim()) {
         const s = opts.search.trim().toLowerCase();
@@ -224,10 +234,16 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
       if (opts.sort === 'release') rows.sort((a, b) => (b.movie.release_date ?? '').localeCompare(a.movie.release_date ?? ''));
       return rows;
     },
-    async tmdbIds(): Promise<Set<number>> {
+    /** titleKey()s ('movie:27205', 'tv:1399') of everything on my watchlist. */
+    async titleKeys(): Promise<Set<string>> {
       const id = await uid();
-      const rows = unwrap(await supabase.from('watchlist').select('movie:movies(tmdb_id)').eq('user_id', id)) as any[];
-      return new Set(rows.map((r) => r.movie?.tmdb_id).filter(Boolean));
+      const rows = unwrap(await supabase.from('watchlist').select('movie:movies(tmdb_id, media_type)').eq('user_id', id)) as any[];
+      return new Set(rows.filter((r) => r.movie?.tmdb_id).map((r) => titleKey(r.movie.media_type, r.movie.tmdb_id)));
+    },
+    /** TMDB ids of the MOVIES on my watchlist (kept for older callers). */
+    async tmdbIds(): Promise<Set<number>> {
+      const keys = await watchlist.titleKeys();
+      return new Set([...keys].filter((k) => k.startsWith('movie:')).map((k) => Number(k.slice(6))));
     },
     async add(m: TmdbMovie, status: WatchlistStatus = 'want_to_watch'): Promise<AddResult> {
       const movieId = await movies.ensure(m);
@@ -249,14 +265,15 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
   };
 
   // ───────────────────────── Diary (watch_history) ─────────────────────────
-  const DIARY_SELECT = `id, user_id, movie_id, tmdb_id, title, poster_path, watched_on, rating, note, recommended_by, created_at,
-    movie:movies(genres, runtime, release_date), recommender:profiles!watch_history_recommended_by_fkey(${LITE})`;
+  const DIARY_SELECT = `id, user_id, movie_id, tmdb_id, media_type, title, poster_path, watched_on, rating, note, recommended_by, created_at,
+    movie:movies(genres, runtime, release_date, media_type, number_of_seasons, number_of_episodes), recommender:profiles!watch_history_recommended_by_fkey(${LITE})`;
 
   const diary = {
-    async page(opts: { userId?: string; page?: number; pageSize?: number; search?: string; from?: string; to?: string; ascending?: boolean } = {}) {
+    async page(opts: { userId?: string; page?: number; pageSize?: number; search?: string; from?: string; to?: string; ascending?: boolean; mediaType?: MediaFilter } = {}) {
       const userId = opts.userId ?? (await uid());
       const size = opts.pageSize ?? 30; const page = opts.page ?? 0;
       let q = supabase.from('watch_history').select(DIARY_SELECT).eq('user_id', userId);
+      if (opts.mediaType && opts.mediaType !== 'all') q = q.eq('media_type', opts.mediaType);
       if (opts.search?.trim()) q = q.ilike('title', `%${opts.search.trim().replace(/[%_]/g, '')}%`);
       if (opts.from) q = q.gte('watched_on', opts.from);
       if (opts.to) q = q.lte('watched_on', opts.to);
@@ -326,7 +343,7 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
       const ids = await friends.friendIds();
       if (!ids.length) return [] as (DiaryEntry & { user: ProfileLite })[];
       return numRatings(unwrap(await supabase.from('watch_history')
-        .select(`id, user_id, movie_id, tmdb_id, title, poster_path, watched_on, rating, note, created_at, user:profiles!watch_history_user_id_fkey(${LITE})`)
+        .select(`id, user_id, movie_id, tmdb_id, media_type, title, poster_path, watched_on, rating, note, created_at, user:profiles!watch_history_user_id_fkey(${LITE})`)
         .in('user_id', ids).order('created_at', { ascending: false }).limit(limit)) as unknown as (DiaryEntry & { user: ProfileLite })[]);
     },
   };
@@ -381,29 +398,32 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
   // ───────────────────────── "For You" suggestions ─────────────────────────
   const suggestions = {
     /**
-     * Seeds = up to 5 recent diary titles (rated ≥ 3.5 first, then unrated). TMDB recommendations
-     * for each are merged and scored; watched and watchlisted titles are excluded.
-     * No usable history → TMDB trending (still excluding what the user has).
+     * Seeds = up to 5 recent diary titles — movies or series — (rated ≥ 3.5 first, then unrated).
+     * Each seed uses the matching TMDB endpoint (/movie/{id}/recommendations or /tv/{id}/recommendations);
+     * the lists are merged and scored, deduplicated by (media_type, id), and watched / watchlisted titles
+     * are excluded. No usable history → TMDB trending movies and series, interleaved.
      */
     async forYou(limit = 12): Promise<{ source: 'history' | 'trending'; items: Suggestion[] }> {
       const t = tmdb;
       if (!t) throw new ApiError('Movie service is unavailable right now.');
       const me = await uid();
       const [hist, wl] = await Promise.all([
-        supabase.from('watch_history').select('tmdb_id, title, rating, watched_on, created_at').eq('user_id', me)
+        supabase.from('watch_history').select('tmdb_id, media_type, title, rating, watched_on, created_at').eq('user_id', me)
           .order('watched_on', { ascending: false }).order('created_at', { ascending: false }).limit(300),
-        watchlist.tmdbIds(),
+        watchlist.titleKeys(),
       ]);
-      const history = unwrap(hist) as { tmdb_id: number; title: string; rating: number | null; watched_on: string; created_at: string }[];
-      const exclude = new Set<number>([...history.map((h) => h.tmdb_id), ...wl]);
-      const seeds = pickSeeds(history, 5);
+      const history = unwrap(hist) as { tmdb_id: number; media_type: MediaType | null; title: string; rating: number | null; watched_on: string; created_at: string }[];
+      const exclude = new Set<string>([...history.map((h) => titleKey(h.media_type, h.tmdb_id)), ...wl]);
+      const seeds = pickSeeds(history.map((h) => ({ ...h, media_type: h.media_type ?? 'movie' })), 5);
       if (seeds.length) {
         const lists = await Promise.allSettled(seeds.map(async (seed) => ({ seed, results: await t.recommendations(seed.tmdb_id, seed.media_type) })));
         const ok = lists.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
         const items = mergeSuggestions(ok, exclude, limit);
         if (items.length) return { source: 'history', items };
       }
-      const trending = (await t.trending('movie')).filter((m) => !exclude.has(m.tmdb_id)).slice(0, limit);
+      const [mv, tv] = await Promise.allSettled([t.trending('movie'), t.trending('tv')]);
+      const trending = interleaveTitles([mv.status === 'fulfilled' ? mv.value : [], tv.status === 'fulfilled' ? tv.value : []], exclude, limit);
+      if (!trending.length && mv.status === 'rejected') throw mv.reason;
       return { source: 'trending', items: trending.map((m) => ({ ...m, score: 0, because: [] })) };
     },
   };
@@ -513,7 +533,7 @@ export function notificationText(n: AppNotification): string {
     case 'friend_request': return `${who} sent you a friend request`;
     case 'friend_accepted': return `${who} accepted your friend request`;
     case 'message': return `${who}: ${n.data?.preview ?? 'sent you a message'}`;
-    case 'recommendation': return `${who} recommended ${n.data?.title ?? 'a movie'}`;
+    case 'recommendation': return `${who} recommended ${n.data?.title ?? (n.data?.media_type === 'tv' ? 'a series' : 'a movie')}`;
     case 'recommendation_added': return `${who} added ${n.data?.title ?? 'your recommendation'} to their watchlist`;
   }
 }

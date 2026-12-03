@@ -28,11 +28,13 @@ async function tmdb(path: string, params: Record<string, string | number> = {}) 
 const ALLOWED_PATHS: RegExp[] = [
   /^\/(movie|tv)\/\d{1,9}$/,
   /^\/(movie|tv)\/\d{1,9}\/(credits|external_ids|watch\/providers|recommendations|similar|videos)$/,
+  /^\/tv\/\d{1,9}\/(aggregate_credits|content_ratings)$/,
+  /^\/tv\/\d{1,9}\/season\/\d{1,3}$/,
   /^\/trending\/(movie|tv|all)\/(day|week)$/,
   /^\/search\/(movie|tv|multi)$/,
   /^\/genre\/(movie|tv)\/list$/,
 ];
-const APPEND_OK = new Set(['credits', 'external_ids', 'watch/providers', 'recommendations', 'similar', 'videos']);
+const APPEND_OK = new Set(['credits', 'aggregate_credits', 'external_ids', 'watch/providers', 'recommendations', 'similar', 'videos', 'content_ratings']);
 
 /** Only whitelisted query params, clamped. */
 function safeParams(path: string, raw: unknown): Record<string, string | number> | null {
