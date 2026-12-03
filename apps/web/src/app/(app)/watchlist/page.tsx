@@ -1,11 +1,13 @@
 'use client';
 import { useMemo, useState } from 'react';
-import { Bookmark, Check, Eye, Plus, Search, Trash2 } from 'lucide-react';
+import Link from 'next/link';
+import { Bookmark, Check, Eye, Film, Plus, Search, Trash2 } from 'lucide-react';
 import { releaseYear, statusLabel, type WatchlistEntry, type WatchlistSort, type WatchlistStatus } from '@cinelog/shared';
 import { getApi } from '@/lib/api';
 import { useAsync } from '@/lib/useAsync';
 import { QuickAddModal } from '@/components/movies/QuickAddModal';
 import { WatchedFormModal } from '@/components/movies/WatchedForm';
+import { movieHref } from '@/components/movies/MovieCard';
 import { Badge, Button, EmptyState, ErrorState, Input, Modal, PageHeader, Poster, PosterGridSkeleton, Select, Tabs, useToast } from '@/components/ui';
 
 type Filter = WatchlistStatus | 'all';
@@ -74,7 +76,7 @@ export default function WatchlistPage() {
                 {e.status === 'currently_watching' && <Badge tone="amber" className="absolute left-2 top-2 backdrop-blur">Watching</Badge>}
               </button>
               <div className="mt-2.5 flex flex-1 flex-col gap-1.5 px-0.5">
-                <p className="line-clamp-1 font-medium" title={e.movie.title}>{e.movie.title}</p>
+                <Link href={movieHref(e.movie.tmdb_id)} className="line-clamp-1 font-medium hover:text-amber" title={e.movie.title}>{e.movie.title}</Link>
                 <p className="text-xs text-ink-muted">{releaseYear(e.movie.release_date)} · {e.movie.genres.slice(0, 2).join(', ') || '—'}</p>
                 {e.recommender && <Badge tone="lavender" className="self-start">Recommended by @{e.recommender.username}</Badge>}
                 <div className="mt-auto flex gap-1.5 pt-2">
@@ -100,6 +102,7 @@ export default function WatchlistPage() {
               {detail.recommender && <Badge tone="lavender">Recommended by @{detail.recommender.username}</Badge>}
               <div className="flex flex-wrap gap-2 pt-2">
                 <Button onClick={() => { setWatching(detail); setDetail(null); }}><Eye className="h-4 w-4" /> Mark as Watched</Button>
+                <Link href={movieHref(detail.movie.tmdb_id)}><Button variant="secondary"><Film className="h-4 w-4" /> Movie page</Button></Link>
                 <Button variant="danger" onClick={() => remove(detail)}><Trash2 className="h-4 w-4" /> Remove</Button>
               </div>
             </div>

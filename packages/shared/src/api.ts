@@ -4,11 +4,13 @@
  */
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import type {
-  AppNotification, ConversationSummary, DiaryEntry, Friendship, Message, Profile, ProfileLite,
+  AppNotification, BlogPost, ConversationSummary, DiaryEntry, Friendship, MediaType, Message, Profile, ProfileLite,
   ProfileSummary, Recommendation, TmdbMovie, WatchlistEntry, WatchlistStatus,
 } from './types';
 import type { TmdbService } from './tmdb';
-import { validateEmail, validatePassword, validateUsername } from './validation';
+import { isValidRating } from './ratings';
+import { mergeSuggestions, pickSeeds, type Suggestion } from './suggestions';
+import { validateBlogPost, validateEmail, validatePassword, validateUsername } from './validation';
 
 const LITE = 'id, username, avatar_url';
 const MOVIE = 'id, tmdb_id, title, release_date, poster_path, backdrop_path, overview, genres, runtime';
@@ -26,6 +28,19 @@ function friendly(msg: string): string {
   if (/JWT|not authenticated/i.test(msg)) return 'Your session expired. Please log in again.';
   if (/only message friends/i.test(msg)) return 'You can only message friends.';
   return msg;
+}
+
+/** null/undefined → null; otherwise must be 0.5–5 in half steps. */
+function checkRating(r: number | null | undefined): number | null {
+  if (r === null || r === undefined) return null;
+  const n = Number(r);
+  if (!isValidRating(n)) throw new ApiError('Ratings go from 0.5 to 5 in half-star steps.');
+  return n;
+}
+/** PostgREST may send numeric as a string; diary rows always expose numbers. */
+function numRatings<T extends { rating: any }>(rows: T[]): T[] {
+  for (const r of rows) if (r.rating !== null && r.rating !== undefined) r.rating = Number(r.rating);
+  return rows;
 }
 
 export type WatchlistSort = 'recent' | 'title' | 'release';
@@ -170,6 +185,27 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
     },
   };
 
+  const titles = {
+    /** Everything the movie page shows from TMDB (one proxied request). */
+    async details(tmdbId: number, mediaType: MediaType = 'movie') {
+      if (!tmdb) throw new ApiError('Movie service is unavailable right now.');
+      return tmdb.full(tmdbId, mediaType, 'IN');
+    },
+    /** The signed-in user's relationship to a title: watchlist entry + diary entries. */
+    async myStatus(tmdbId: number): Promise<{ watchlist: { id: string; status: WatchlistStatus } | null; diary: { id: string; watched_on: string; rating: number | null }[] }> {
+      const me = await uid();
+      const [m, d] = await Promise.all([
+        supabase.from('movies').select('id').eq('tmdb_id', tmdbId).maybeSingle(),
+        supabase.from('watch_history').select('id, watched_on, rating').eq('user_id', me).eq('tmdb_id', tmdbId).order('watched_on', { ascending: false }),
+      ]);
+      const movieRow = unwrap(m) as { id: string } | null;
+      const wl = movieRow
+        ? (unwrap(await supabase.from('watchlist').select('id, status').eq('user_id', me).eq('movie_id', movieRow.id).limit(1)) as any[])[0]
+        : null;
+      return { watchlist: wl ? { id: wl.id, status: wl.status } : null, diary: numRatings(unwrap(d) as any[]) };
+    },
+  };
+
   // ───────────────────────── Watchlist ─────────────────────────
   const WL_SELECT = `id, user_id, movie_id, status, recommended_by, recommendation_id, created_at,
     movie:movies(${MOVIE}), recommender:profiles!watchlist_recommended_by_fkey(${LITE})`;
@@ -207,7 +243,7 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
     /** Moves the entry into the diary (atomic RPC); date defaults to today. */
     async markWatched(id: string, opts: { watched_on?: string; rating?: number | null; note?: string | null } = {}): Promise<string> {
       return unwrap(await supabase.rpc('mark_as_watched', {
-        p_watchlist_id: id, p_watched_on: opts.watched_on ?? null, p_rating: opts.rating ?? null, p_note: opts.note ?? null,
+        p_watchlist_id: id, p_watched_on: opts.watched_on ?? null, p_rating: checkRating(opts.rating), p_note: opts.note ?? null,
       })) as string;
     },
   };
@@ -226,7 +262,7 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
       if (opts.to) q = q.lte('watched_on', opts.to);
       const rows = unwrap(await q.order('watched_on', { ascending: !!opts.ascending }).order('created_at', { ascending: !!opts.ascending })
         .range(page * size, page * size + size)) as unknown as DiaryEntry[];
-      return { items: rows.slice(0, size), page, hasMore: rows.length > size };
+      return { items: numRatings(rows.slice(0, size)), page, hasMore: rows.length > size };
     },
     /** Every entry (paged under the hood) — used for statistics and calendar. */
     async all(userId?: string): Promise<DiaryEntry[]> {
@@ -235,23 +271,24 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
       for (let from = 0; ; from += 1000) {
         const rows = unwrap(await supabase.from('watch_history').select(DIARY_SELECT).eq('user_id', id)
           .order('watched_on', { ascending: false }).range(from, from + 999)) as unknown as DiaryEntry[];
-        out.push(...rows);
+        out.push(...numRatings(rows));
         if (rows.length < 1000) return out;
       }
     },
     async log(m: TmdbMovie, opts: { watched_on?: string; rating?: number | null; note?: string | null } = {}) {
       const movieId = await movies.ensure(m);
       return unwrap(await supabase.rpc('log_watch', {
-        p_movie_id: movieId, p_watched_on: opts.watched_on ?? null, p_rating: opts.rating ?? null, p_note: opts.note ?? null,
+        p_movie_id: movieId, p_watched_on: opts.watched_on ?? null, p_rating: checkRating(opts.rating), p_note: opts.note ?? null,
       })) as string;
     },
     async rewatch(entry: Pick<DiaryEntry, 'movie_id'>, opts: { watched_on?: string; rating?: number | null; note?: string | null } = {}) {
       return unwrap(await supabase.rpc('log_watch', {
-        p_movie_id: entry.movie_id, p_watched_on: opts.watched_on ?? null, p_rating: opts.rating ?? null, p_note: opts.note ?? null,
+        p_movie_id: entry.movie_id, p_watched_on: opts.watched_on ?? null, p_rating: checkRating(opts.rating), p_note: opts.note ?? null,
       })) as string;
     },
     async update(id: string, patch: { watched_on?: string; rating?: number | null; note?: string | null }) {
-      unwrap(await supabase.from('watch_history').update(patch).eq('id', id));
+      const p = 'rating' in patch ? { ...patch, rating: checkRating(patch.rating) } : patch;
+      unwrap(await supabase.from('watch_history').update(p).eq('id', id));
     },
     async remove(id: string) { unwrap(await supabase.from('watch_history').delete().eq('id', id)); },
   };
@@ -288,9 +325,9 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
     async activity(limit = 20) {
       const ids = await friends.friendIds();
       if (!ids.length) return [] as (DiaryEntry & { user: ProfileLite })[];
-      return unwrap(await supabase.from('watch_history')
+      return numRatings(unwrap(await supabase.from('watch_history')
         .select(`id, user_id, movie_id, tmdb_id, title, poster_path, watched_on, rating, note, created_at, user:profiles!watch_history_user_id_fkey(${LITE})`)
-        .in('user_id', ids).order('created_at', { ascending: false }).limit(limit)) as unknown as (DiaryEntry & { user: ProfileLite })[];
+        .in('user_id', ids).order('created_at', { ascending: false }).limit(limit)) as unknown as (DiaryEntry & { user: ProfileLite })[]);
     },
   };
 
@@ -307,6 +344,67 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
       return unwrap(await supabase.rpc('send_recommendation', {
         p_conversation_id: conversationId, p_movie_id: movieId, p_message: message?.trim() || null,
       })) as string;
+    },
+  };
+
+  // ───────────────────────── Blog posts ─────────────────────────
+  // RLS shows a post to the author, and to others according to the author's profile privacy
+  // (public → everyone signed in, friends → accepted friends, private → nobody else).
+  const BLOG_SELECT = `id, author_id, tmdb_id, media_type, title, poster_path, post_title, body, has_spoilers, created_at, updated_at,
+    author:profiles!blog_posts_author_id_fkey(${LITE})`;
+
+  const blogs = {
+    async forTitle(tmdbId: number, mediaType: MediaType = 'movie', limit = 50): Promise<BlogPost[]> {
+      return unwrap(await supabase.from('blog_posts').select(BLOG_SELECT).eq('tmdb_id', tmdbId).eq('media_type', mediaType)
+        .order('created_at', { ascending: false }).limit(limit)) as unknown as BlogPost[];
+    },
+    async byAuthor(userId: string, limit = 50): Promise<BlogPost[]> {
+      return unwrap(await supabase.from('blog_posts').select(BLOG_SELECT).eq('author_id', userId)
+        .order('created_at', { ascending: false }).limit(limit)) as unknown as BlogPost[];
+    },
+    async create(m: Pick<TmdbMovie, 'tmdb_id' | 'title' | 'poster_path' | 'media_type'>, p: { post_title: string; body: string; has_spoilers?: boolean }): Promise<BlogPost> {
+      const err = validateBlogPost(p); if (err) throw new ApiError(err);
+      const me = await uid();
+      return unwrap(await supabase.from('blog_posts').insert({
+        author_id: me, tmdb_id: m.tmdb_id, media_type: m.media_type ?? 'movie', title: m.title, poster_path: m.poster_path,
+        post_title: p.post_title.trim(), body: p.body.trim(), has_spoilers: !!p.has_spoilers,
+      }).select(BLOG_SELECT).single()) as unknown as BlogPost;
+    },
+    async update(id: string, p: { post_title: string; body: string; has_spoilers?: boolean }): Promise<BlogPost> {
+      const err = validateBlogPost(p); if (err) throw new ApiError(err);
+      return unwrap(await supabase.from('blog_posts').update({ post_title: p.post_title.trim(), body: p.body.trim(), has_spoilers: !!p.has_spoilers })
+        .eq('id', id).select(BLOG_SELECT).single()) as unknown as BlogPost;
+    },
+    async remove(id: string) { unwrap(await supabase.from('blog_posts').delete().eq('id', id)); },
+  };
+
+  // ───────────────────────── "For You" suggestions ─────────────────────────
+  const suggestions = {
+    /**
+     * Seeds = up to 5 recent diary titles (rated ≥ 3.5 first, then unrated). TMDB recommendations
+     * for each are merged and scored; watched and watchlisted titles are excluded.
+     * No usable history → TMDB trending (still excluding what the user has).
+     */
+    async forYou(limit = 12): Promise<{ source: 'history' | 'trending'; items: Suggestion[] }> {
+      const t = tmdb;
+      if (!t) throw new ApiError('Movie service is unavailable right now.');
+      const me = await uid();
+      const [hist, wl] = await Promise.all([
+        supabase.from('watch_history').select('tmdb_id, title, rating, watched_on, created_at').eq('user_id', me)
+          .order('watched_on', { ascending: false }).order('created_at', { ascending: false }).limit(300),
+        watchlist.tmdbIds(),
+      ]);
+      const history = unwrap(hist) as { tmdb_id: number; title: string; rating: number | null; watched_on: string; created_at: string }[];
+      const exclude = new Set<number>([...history.map((h) => h.tmdb_id), ...wl]);
+      const seeds = pickSeeds(history, 5);
+      if (seeds.length) {
+        const lists = await Promise.allSettled(seeds.map(async (seed) => ({ seed, results: await t.recommendations(seed.tmdb_id, seed.media_type) })));
+        const ok = lists.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+        const items = mergeSuggestions(ok, exclude, limit);
+        if (items.length) return { source: 'history', items };
+      }
+      const trending = (await t.trending('movie')).filter((m) => !exclude.has(m.tmdb_id)).slice(0, limit);
+      return { source: 'trending', items: trending.map((m) => ({ ...m, score: 0, because: [] })) };
     },
   };
 
@@ -403,7 +501,7 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
     },
   };
 
-  return { supabase, tmdb, auth, profiles, movies, watchlist, diary, friends, recommendations, messages, notifications, presence, uid };
+  return { supabase, tmdb, auth, profiles, movies, titles, watchlist, diary, friends, recommendations, blogs, suggestions, messages, notifications, presence, uid };
 }
 
 export type CineLogApi = ReturnType<typeof createCineLogApi>;

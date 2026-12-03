@@ -3,7 +3,7 @@ import clsx from 'clsx';
 import Image from 'next/image';
 import { Film, Loader2, Star, X } from 'lucide-react';
 import { createContext, forwardRef, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { posterUrl, type PosterSize } from '@cinelog/shared';
+import { formatRating, nextRating, posterUrl, ratingFromTap, starFill, type PosterSize } from '@cinelog/shared';
 
 // ───────────────────────── Button ─────────────────────────
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'lavender';
@@ -146,18 +146,36 @@ export function Poster({ path, title, size = 'w342', className, priority }: { pa
   );
 }
 
-export function StarRating({ value, onChange, size = 20 }: { value: number | null; onChange?: (v: number | null) => void; size?: number }) {
+/** Half-star rating. Display: full / half / empty stars. Input: left half of a star = .5, right half = whole; tap the same value to clear. */
+export function StarRating({ value, onChange, size = 20, showValue }: { value: number | null; onChange?: (v: number | null) => void; size?: number; showValue?: boolean }) {
   const [hover, setHover] = useState<number | null>(null);
-  const shown = hover ?? value ?? 0;
+  const shown = hover ?? value ?? null;
   return (
-    <div className="inline-flex items-center gap-0.5" onMouseLeave={() => setHover(null)} role={onChange ? 'radiogroup' : undefined} aria-label="Rating">
-      {[1, 2, 3, 4, 5].map((n) => (
-        <button key={n} type="button" disabled={!onChange} aria-label={`${n} star${n > 1 ? 's' : ''}`}
-          onMouseEnter={() => onChange && setHover(n)} onClick={() => onChange?.(value === n ? null : n)}
-          className={clsx('transition-transform', onChange && 'hover:scale-110')}>
-          <Star style={{ width: size, height: size }} className={n <= shown ? 'fill-amber text-amber' : 'text-line'} />
-        </button>
-      ))}
+    <div className="inline-flex items-center gap-0.5" onMouseLeave={() => setHover(null)} role={onChange ? 'radiogroup' : 'img'}
+      aria-label={value ? `Rated ${formatRating(value)} out of 5` : 'Not rated'}>
+      {[1, 2, 3, 4, 5].map((n) => {
+        const fill = starFill(shown, n);
+        return (
+          <span key={n} className={clsx('relative inline-block transition-transform', onChange && 'hover:scale-110')} style={{ width: size, height: size }}>
+            <Star style={{ width: size, height: size }} className="absolute inset-0 text-line" />
+            {fill !== 'empty' && (
+              <span className="absolute inset-y-0 left-0 overflow-hidden" style={{ width: fill === 'full' ? size : size / 2 }}>
+                <Star style={{ width: size, height: size }} className="fill-amber text-amber" />
+              </span>
+            )}
+            {onChange && [true, false].map((left) => {
+              const v = ratingFromTap(n, left);
+              return (
+                <button key={String(left)} type="button" role="radio" aria-checked={value === v} aria-label={`${formatRating(v)} star${v === 1 ? '' : 's'}`}
+                  onMouseEnter={() => setHover(v)} onFocus={() => setHover(v)} onBlur={() => setHover(null)}
+                  onClick={() => onChange(nextRating(value, v))}
+                  className={clsx('absolute inset-y-0 z-10 w-1/2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber/70 rounded-sm', left ? 'left-0' : 'right-0')} />
+              );
+            })}
+          </span>
+        );
+      })}
+      {showValue && <span className="ml-1.5 min-w-[2ch] text-xs tabular-nums text-ink-muted">{shown ? formatRating(shown) : ''}</span>}
     </div>
   );
 }

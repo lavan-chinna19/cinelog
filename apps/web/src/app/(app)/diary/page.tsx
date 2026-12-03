@@ -1,13 +1,14 @@
 'use client';
 import { useMemo, useState } from 'react';
 import clsx from 'clsx';
-import { ArrowDownUp, BookOpen, CalendarDays, ChevronLeft, ChevronRight, LayoutGrid, List, Pencil, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { ArrowDownUp, BookOpen, CalendarDays, ChevronLeft, ChevronRight, Film, LayoutGrid, List, Pencil, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { calendarMonth, filterByRange, formatDate, groupByMonth, inMonth, MONTHS, type DiaryEntry, type Range } from '@cinelog/shared';
 import { getApi } from '@/lib/api';
 import { useAsync } from '@/lib/useAsync';
 import { QuickAddModal } from '@/components/movies/QuickAddModal';
 import { WatchedFormModal } from '@/components/movies/WatchedForm';
-import { MovieCard, PosterGrid } from '@/components/movies/MovieCard';
+import Link from 'next/link';
+import { MovieCard, PosterGrid, movieHref } from '@/components/movies/MovieCard';
 import { Badge, Button, EmptyState, ErrorState, Input, Modal, PageHeader, Poster, PosterGridSkeleton, Select, StarRating, Tabs, useToast } from '@/components/ui';
 
 type Scope = Range | 'custom';
@@ -145,6 +146,7 @@ export default function DiaryPage() {
                 {open.recommender && <Badge tone="lavender">Recommended by @{open.recommender.username}</Badge>}
                 <div className="rounded-2xl border border-line bg-bg/50 p-4 text-sm leading-relaxed">{open.note ? <span className="whitespace-pre-wrap">{open.note}</span> : <span className="text-ink-muted">No note for this viewing.</span>}</div>
                 <div className="flex flex-wrap gap-2">
+                  <Link href={movieHref(open.tmdb_id)}><Button variant="secondary"><Film className="h-4 w-4" /> Movie page</Button></Link>
                   <Button variant="secondary" onClick={() => { setEditing(open); setOpen(null); }}><Pencil className="h-4 w-4" /> Edit</Button>
                   <Button variant="lavender" onClick={() => { setRewatching(open); setOpen(null); }}><RotateCcw className="h-4 w-4" /> Log rewatch</Button>
                   <Button variant="danger" onClick={() => remove(open)}><Trash2 className="h-4 w-4" /> Delete</Button>

@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, View } from 'react-native';
-import { colors, formatDate, parseISODate, releaseYear, todayISO, toISODate, validateNote, type Recommendation, type TmdbMovie } from '@cinelog/shared';
+import { colors, formatDate, formatTmdbScore, parseISODate, releaseYear, todayISO, toISODate, validateNote, type Recommendation, type TmdbMovie } from '@cinelog/shared';
 import { api } from '@/lib/supabase';
 import { useDebounced } from '@/lib/hooks';
 import { useToast } from './toast';
@@ -25,7 +25,9 @@ export function Grid({ children }: { children: ReactNode }) {
 }
 
 /** Debounced TMDB search list with pagination. */
-export function MovieSearch({ renderAction, onSelect }: { renderAction?: (m: TmdbMovie) => ReactNode; onSelect?: (m: TmdbMovie) => void }) {
+export function MovieSearch({ renderAction, onSelect, autoFocus = true, hint = true, overviewLines = 2 }: {
+  renderAction?: (m: TmdbMovie) => ReactNode; onSelect?: (m: TmdbMovie) => void; autoFocus?: boolean; hint?: boolean; overviewLines?: number;
+}) {
   const [q, setQ] = useState('');
   const query = useDebounced(q);
   const [items, setItems] = useState<TmdbMovie[]>([]);
@@ -50,17 +52,20 @@ export function MovieSearch({ renderAction, onSelect }: { renderAction?: (m: Tmd
 
   return (
     <View style={{ gap: 12 }}>
-      <Field value={q} onChangeText={setQ} placeholder="Search movies by title…" icon="search" autoFocus autoCorrect={false} returnKeyType="search" />
+      <Field value={q} onChangeText={setQ} placeholder="Search movies by title…" icon="search" autoFocus={autoFocus} autoCorrect={false} clearButtonMode="while-editing" returnKeyType="search" />
       {error && <ErrorText msg={error} />}
-      {!q.trim() && <T v="muted" style={{ textAlign: 'center', paddingVertical: 16 }}>Start typing to search TMDB.</T>}
+      {!q.trim() && hint && <T v="muted" style={{ textAlign: 'center', paddingVertical: 16 }}>Start typing to search TMDB.</T>}
       {q.trim() && !loading && !error && q === query && !items.length && <Empty icon="search" title="No matches" body={`Nothing found for “${q}”.`} />}
       {items.map((m) => (
         <Pressable key={m.tmdb_id} onPress={() => onSelect?.(m)} style={{ flexDirection: 'row', gap: 12, padding: 10, borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.bg }}>
           <Poster path={m.poster_path} size="w154" width={64} radius={10} />
           <View style={{ flex: 1, gap: 3 }}>
             <T style={{ fontFamily: 'Inter_600SemiBold' }}>{m.title} <T v="muted">({releaseYear(m.release_date)})</T></T>
-            <T v="small" style={{ color: colors.lavender }}>{m.genres.slice(0, 3).join(' · ')}</T>
-            <T v="small" numberOfLines={2}>{m.overview ?? 'No overview.'}</T>
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              {formatTmdbScore(m.vote_average) ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}><Ionicons name="star" size={11} color={colors.amber} /><T v="small" style={{ color: colors.amber }}>{formatTmdbScore(m.vote_average)}</T></View> : null}
+              <T v="small" style={{ color: colors.lavender }}>{m.genres.slice(0, 3).join(' · ')}</T>
+            </View>
+            <T v="small" numberOfLines={overviewLines}>{m.overview ?? 'No overview.'}</T>
             {renderAction && <View style={{ flexDirection: 'row', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>{renderAction(m)}</View>}
           </View>
         </Pressable>
@@ -102,8 +107,8 @@ export function WatchedSheet({ visible, onClose, title, initial, submitLabel = '
         <Button small variant="ghost" title="Yesterday" onPress={() => { const d = new Date(); d.setDate(d.getDate() - 1); setV({ ...v, watched_on: toISODate(d) }); }} />
         <T v="small" style={{ alignSelf: 'center', marginLeft: 'auto' }}>{/^\d{4}-\d{2}-\d{2}$/.test(v.watched_on) ? formatDate(v.watched_on) : ''}</T>
       </View>
-      <T v="muted">Your rating</T>
-      <Stars value={v.rating} onChange={(r) => setV({ ...v, rating: r })} size={32} />
+      <T v="muted">Your rating <T v="small">(tap the left half of a star for ½)</T></T>
+      <Stars value={v.rating} onChange={(r) => setV({ ...v, rating: r })} size={32} showValue />
       <Field label="Personal note" value={v.note} onChangeText={(s) => setV({ ...v, note: s })} multiline maxLength={4000} placeholder="What stayed with you?" style={{ minHeight: 100, textAlignVertical: 'top' }} />
       {err && <T style={{ color: colors.notify }}>{err}</T>}
       <Button title={submitLabel} onPress={submit} loading={busy} />

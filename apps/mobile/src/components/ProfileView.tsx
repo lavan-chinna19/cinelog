@@ -5,6 +5,7 @@ import { colors, formatDate, type Profile } from '@cinelog/shared';
 import { api } from '@/lib/supabase';
 import { useAsync } from '@/lib/hooks';
 import { Grid, MovieTile } from './movies';
+import { BlogPostCard } from './blog';
 import { useToast } from './toast';
 import { Avatar, Badge, Button, Card, Empty, PosterGridSkeleton, Screen, T } from './ui';
 
@@ -19,6 +20,8 @@ export function ProfileView({ profile, isMe }: { profile: Profile; isMe: boolean
   const recent = useAsync(async () => (s?.can_view_activity || isMe ? (await api.diary.page({ userId: profile.id, pageSize: 9 })).items : []), [profile.id, s?.can_view_activity]);
   async function act(fn: () => Promise<unknown>, msg: string) { setBusy(true); try { await fn(); toast(msg); summary.reload('silent'); } catch (e) { toast((e as Error).message, 'error'); } finally { setBusy(false); } }
   const f = s?.friendship;
+  // RLS returns only the posts this viewer may read (author's privacy: public / friends / private).
+  const posts = useAsync(() => api.blogs.byAuthor(profile.id), [profile.id, f?.status]);
 
   return (
     <Screen>
@@ -49,7 +52,14 @@ export function ProfileView({ profile, isMe }: { profile: Profile; isMe: boolean
       {summary.loading || recent.loading ? <PosterGridSkeleton n={3} />
         : !s?.can_view_activity && !isMe ? <Empty icon="lock-closed-outline" title="This diary is private" body={profile.privacy === 'friends' ? 'Become friends to see their movies.' : undefined} />
         : !recent.data?.length ? <Empty title="No movies logged yet" />
-        : <Grid>{recent.data.map((e) => <MovieTile key={e.id} title={e.title} poster={e.poster_path} sub={formatDate(e.watched_on)} rating={e.rating} />)}</Grid>}
+        : <Grid>{recent.data.map((e) => <MovieTile key={e.id} title={e.title} poster={e.poster_path} sub={formatDate(e.watched_on)} rating={e.rating} onPress={() => router.push(`/movie/${e.tmdb_id}`)} />)}</Grid>}
+      <T v="h2" style={{ fontSize: 18 }}>Posts</T>
+      {posts.loading ? <PosterGridSkeleton n={2} />
+        : !posts.data?.length
+          ? <Empty icon={!isMe && profile.privacy !== 'public' && !(profile.privacy === 'friends' && f?.status === 'accepted') ? 'lock-closed-outline' : 'create-outline'}
+              title={isMe || profile.privacy === 'public' || (profile.privacy === 'friends' && f?.status === 'accepted') ? 'No posts yet' : 'Posts are hidden'}
+              body={isMe ? (profile.is_guest ? 'Create a free account to write about movies.' : 'Open any movie and tap “Write a post”.') : profile.privacy === 'private' ? 'Only they can read their posts.' : profile.privacy === 'friends' && f?.status !== 'accepted' ? 'Become friends to read their posts.' : undefined} />
+          : posts.data.map((p) => <BlogPostCard key={p.id} post={p} mine={isMe} showMovie />)}
     </Screen>
   );
 }

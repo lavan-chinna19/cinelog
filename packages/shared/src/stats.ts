@@ -3,7 +3,7 @@ import { inRange, MONTHS, parseISODate, toISODate, type Range } from './dates';
 
 export interface StatsInput {
   watched_on: string;
-  rating: number | null;
+  rating: number | string | null;
   genres?: string[] | null;
   runtime?: number | null;
 }
@@ -93,16 +93,33 @@ export function dailyActivity(rows: StatsInput[], range: 'week' | 'month', now =
   return out;
 }
 
+/** Mean of half-star ratings, rounded to one decimal (null when nothing is rated). */
+export function averageRating(ratings: (number | string | null | undefined)[]): number | null {
+  const xs = ratings.map((r) => (r === null || r === undefined || r === '' ? NaN : Number(r))).filter((n) => Number.isFinite(n));
+  return xs.length ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10 : null;
+}
+
+/** Count of ratings per half-star bucket, 0.5 … 5. */
+export function ratingDistribution(ratings: (number | null | undefined)[]): { rating: number; count: number }[] {
+  const out = Array.from({ length: 10 }, (_, i) => ({ rating: (i + 1) / 2, count: 0 }));
+  for (const r of ratings) {
+    if (r === null || r === undefined) continue;
+    const i = Math.round(Number(r) * 2) - 1;
+    if (i >= 0 && i < 10) out[i].count++;
+  }
+  return out;
+}
+
 export function computeStats(all: StatsInput[], range: Range = 'all', now = new Date()): Stats {
   const scoped = filterByRange(all, range, now);
-  const rated = scoped.filter((r) => typeof r.rating === 'number');
+  const rated = scoped.filter((r) => r.rating !== null && r.rating !== undefined && Number.isFinite(Number(r.rating)));
   const { longest, current } = streaks(all.map((r) => r.watched_on), now);
   return {
     total: all.length,
     thisWeek: filterByRange(all, 'week', now).length,
     thisMonth: filterByRange(all, 'month', now).length,
     thisYear: filterByRange(all, 'year', now).length,
-    averageRating: rated.length ? Math.round((rated.reduce((s, r) => s + (r.rating ?? 0), 0) / rated.length) * 10) / 10 : null,
+    averageRating: averageRating(rated.map((r) => Number(r.rating))),
     ratedCount: rated.length,
     minutesWatched: scoped.reduce((s, r) => s + (r.runtime ?? 0), 0),
     genres: genreBreakdown(scoped),

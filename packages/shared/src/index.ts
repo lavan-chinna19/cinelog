@@ -5,3 +5,6 @@ export * from './stats';
 export * from './validation';
 export * from './tmdb';
 export * from './api';
+export * from './ratings';
+export * from './suggestions';
+export * from './links';

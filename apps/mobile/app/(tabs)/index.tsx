@@ -5,7 +5,7 @@ import { colors, filterByRange, releaseYear, timeAgo } from '@cinelog/shared';
 import { api } from '@/lib/supabase';
 import { useAsync } from '@/lib/hooks';
 import { useSession } from '@/lib/session';
-import { Grid, MovieTile, QuickAddSheet } from '@/components/movies';
+import { Grid, MovieSearch, MovieTile, QuickAddSheet } from '@/components/movies';
 import { useToast } from '@/components/toast';
 import { Avatar, Button, Card, Empty, ErrorText, Poster, PosterGridSkeleton, Screen, SectionHeader, Skeleton, Stars, T } from '@/components/ui';
 import { GuestBanner } from '@/components/guest';
@@ -21,15 +21,18 @@ export default function Home() {
   const [quick, setQuick] = useState(false);
   const core = useAsync(async () => { const [history, watchlist] = await Promise.all([api.diary.all(), api.watchlist.list()]); return { history, watchlist }; }, []);
   const social = useAsync(async () => { const [activity, recs] = await Promise.all([api.friends.activity(10), api.recommendations.received({ pendingOnly: true, limit: 8 })]); return { activity, recs }; }, []);
+  const forYou = useAsync(() => api.suggestions.forYou(12), [], { refetchOnFocus: false });
   const h = core.data?.history ?? []; const w = core.data?.watchlist ?? [];
+  const openMovie = (id: number) => router.push(`/movie/${id}`);
 
   return (
-    <Screen refresh={<RefreshControl tintColor={colors.amber} refreshing={core.refreshing} onRefresh={() => { core.reload('refresh'); social.reload('silent'); }} />}>
+    <Screen refresh={<RefreshControl tintColor={colors.amber} refreshing={core.refreshing} onRefresh={() => { core.reload('refresh'); social.reload('silent'); forYou.reload('silent'); }} />}>
       <View style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' }}>
         <View><T v="accent">Good to see you,</T>{profile ? <T v="h1">{profile.is_guest ? 'Guest' : `@${profile.username}`}</T> : <Skeleton h={30} w={160} />}</View>
         <Button small icon="add" title="Quick Add" onPress={() => setQuick(true)} />
       </View>
       {profile?.is_guest && <GuestBanner />}
+      <MovieSearch autoFocus={false} hint={false} overviewLines={3} onSelect={(m) => openMovie(m.tmdb_id)} />
       {core.error && <ErrorText msg={core.error} onRetry={() => core.reload()} />}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
         {core.loading ? [0, 1, 2, 3].map((i) => <Skeleton key={i} h={80} w="47%" r={18} />) : <>
@@ -40,15 +43,25 @@ export default function Home() {
         </>}
       </View>
 
+      <SectionHeader title="For You" />
+      {forYou.error ? <ErrorText msg={forYou.error} onRetry={() => forYou.reload()} />
+        : forYou.loading ? <PosterGridSkeleton n={3} />
+        : !forYou.data?.items.length ? <Empty icon="sparkles-outline" title="No suggestions yet" body="Rate a few movies and we'll find more like them." />
+        : <>
+            <T v="small" style={{ marginTop: -8 }}>{forYou.data.source === 'history' ? 'Based on movies you rated highly or watched recently.' : 'Trending this week. Rate movies to personalise this.'}</T>
+            <Grid>{forYou.data.items.map((m) => <MovieTile key={m.tmdb_id} title={m.title} poster={m.poster_path}
+              sub={m.because.length ? `Because you liked ${m.because[0]}` : releaseYear(m.release_date)} onPress={() => openMovie(m.tmdb_id)} />)}</Grid>
+          </>}
+
       <SectionHeader title="Recently watched" action="See all" onAction={() => router.push('/(tabs)/diary')} />
       {core.loading ? <PosterGridSkeleton n={3} /> : !h.length ? <Empty icon="book-outline" title="Your diary is empty" body="Log a movie you've watched." action={<Button small title="Log a movie" onPress={() => setQuick(true)} />} />
-        : <Grid>{h.slice(0, 6).map((e) => <MovieTile key={e.id} title={e.title} poster={e.poster_path} sub={e.watched_on} rating={e.rating} />)}</Grid>}
+        : <Grid>{h.slice(0, 6).map((e) => <MovieTile key={e.id} title={e.title} poster={e.poster_path} sub={e.watched_on} rating={e.rating} onPress={() => openMovie(e.tmdb_id)} />)}</Grid>}
 
       <SectionHeader title="Added to watchlist" action="See all" onAction={() => router.push('/(tabs)/watchlist')} />
       {core.loading ? <PosterGridSkeleton n={3} /> : !w.length ? <Empty icon="bookmark-outline" title="Nothing queued up" body="Search and save movies for later." />
         : <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
-            {w.slice(0, 10).map((e) => <View key={e.id} style={{ width: 110 }}><Poster path={e.movie.poster_path} size="w185" /><T numberOfLines={1} style={{ fontSize: 13, marginTop: 6 }}>{e.movie.title}</T>
-              {e.recommender && <T v="small" style={{ color: colors.lavender }} numberOfLines={1}>by @{e.recommender.username}</T>}</View>)}
+            {w.slice(0, 10).map((e) => <Pressable key={e.id} style={{ width: 110 }} onPress={() => openMovie(e.movie.tmdb_id)}><Poster path={e.movie.poster_path} size="w185" /><T numberOfLines={1} style={{ fontSize: 13, marginTop: 6 }}>{e.movie.title}</T>
+              {e.recommender && <T v="small" style={{ color: colors.lavender }} numberOfLines={1}>by @{e.recommender.username}</T>}</Pressable>)}
           </ScrollView>}
 
       <SectionHeader title="Friends' activity" />
@@ -67,7 +80,7 @@ export default function Home() {
       {social.loading ? <Skeleton h={60} r={16} /> : !social.data?.recs.length ? <Empty icon="gift-outline" title="No recommendations yet" body="Friends can recommend movies in chat." />
         : social.data.recs.map((r) => (
           <Card key={r.id} style={{ flexDirection: 'row', gap: 12, padding: 10, alignItems: 'center' }}>
-            <Poster path={r.movie.poster_path} size="w154" width={50} radius={8} />
+            <Pressable onPress={() => openMovie(r.movie.tmdb_id)}><Poster path={r.movie.poster_path} size="w154" width={50} radius={8} /></Pressable>
             <View style={{ flex: 1 }}><T style={{ fontFamily: 'Inter_600SemiBold' }}>{r.movie.title} <T v="muted">({releaseYear(r.movie.release_date)})</T></T>
               <T v="small" style={{ color: colors.lavender }}>from @{r.sender?.username}</T>{r.message ? <T v="small" numberOfLines={2}>“{r.message}”</T> : null}</View>
             <Button small icon="add" variant="secondary" onPress={async () => {
@@ -75,7 +88,7 @@ export default function Home() {
               catch (e) { toast((e as Error).message, 'error'); }
             }} />
           </Card>))}
-      <QuickAddSheet visible={quick} onClose={() => setQuick(false)} onChanged={() => core.reload('silent')} />
+      <QuickAddSheet visible={quick} onClose={() => setQuick(false)} onChanged={() => { core.reload('silent'); forYou.reload('silent'); }} />
     </Screen>
   );
 }

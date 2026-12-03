@@ -29,7 +29,7 @@ export function WatchedFormModal({ open, onClose, title, initial, submitLabel = 
     <Modal open={open} onClose={onClose} title={title}>
       <form onSubmit={submit} className="space-y-4">
         <Input type="date" label="Watched on" value={v.watched_on} max={todayISO()} onChange={(e) => setV({ ...v, watched_on: e.target.value })} required />
-        <div className="space-y-1.5"><span className="text-sm text-ink-muted">Your rating</span><div><StarRating value={v.rating} onChange={(r) => setV({ ...v, rating: r })} size={28} /></div></div>
+        <div className="space-y-1.5"><span className="text-sm text-ink-muted">Your rating</span><div><StarRating value={v.rating} onChange={(r) => setV({ ...v, rating: r })} size={28} showValue /></div></div>
         <Textarea label="Personal note" rows={4} value={v.note} onChange={(e) => setV({ ...v, note: e.target.value })} placeholder="Where did you watch it? Who with? What stayed with you?" maxLength={4000} />
         {err && <p className="text-sm text-notify">{err}</p>}
         <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button loading={busy}>{submitLabel}</Button></div>

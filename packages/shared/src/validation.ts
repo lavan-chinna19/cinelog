@@ -27,3 +27,12 @@ export function validateMessage(m: string): string | null {
   if (!t) return 'Message is empty';
   return t.length > 4000 ? 'Message is too long' : null;
 }
+export const BLOG_LIMITS = { title: 120, body: 10000 } as const;
+export function validateBlogPost(p: { post_title: string; body: string }): string | null {
+  const t = p.post_title.trim(); const b = p.body.trim();
+  if (!t) return 'Give your post a title';
+  if (t.length > BLOG_LIMITS.title) return `Titles are limited to ${BLOG_LIMITS.title} characters`;
+  if (!b) return 'Write something first';
+  if (b.length > BLOG_LIMITS.body) return `Posts are limited to ${BLOG_LIMITS.body.toLocaleString('en-US')} characters`;
+  return null;
+}

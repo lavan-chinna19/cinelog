@@ -26,6 +26,8 @@ cinelog/
 │   └── app/(auth)/…, app/(tabs)/…, chat/[id], stats, profile, settings, notifications, user/[username]
 └── supabase/
     ├── migrations/20261103000000_init.sql   # schema, RLS, RPCs, triggers, storage, realtime
+    ├── migrations/20261103010000_guest_mode.sql
+    ├── migrations/20261203000000_features_phase1.sql  # half-star ratings, blog_posts
     ├── functions/tmdb/                      # TMDB proxy (API key stays server-side)
     ├── functions/username-login/            # username → email lookup with the service role (server-side only)
     └── tests/rls.test.mjs                   # end-to-end DB/RLS test on real Postgres (PGlite)
@@ -52,6 +54,10 @@ cinelog/
 | Messenger | 1:1 conversations between friends, Supabase Realtime delivery, emoji picker, timestamps, unread counts, read receipts ("Seen"), last-message previews, online status (Realtime Presence plus a last-seen heartbeat as fallback), pagination of older messages |
 | Recommendations | "Recommend a Movie" in every chat → TMDB search → optional note → special movie card in the thread → recipient taps **Add to Watchlist** → watchlist row linked to the sender and the recommendation, sender notified, "Already in your watchlist" if it's a duplicate |
 | Notifications | Friend requests, accepted requests, new messages (one per conversation, cleared when you read it), recommendations, "added your recommendation to their watchlist". Unread badge updates live |
+| Movie pages (Phase 1) | `/movie/[id]` (web) and `movie/[id]` (mobile): overview, genres, runtime, TMDB score, cast, director; **Wikipedia** button (TMDB external_ids → Wikidata sitelinks → enwiki, falls back to a Wikipedia search); **Where to watch (India)**: stream / rent / buy logos from TMDB watch providers with TMDB + JustWatch attribution, hidden when there is no IN data. Search results, diary and watchlist items link here |
+| Home search + For You (Phase 1) | Search bar on Home (poster, year, TMDB rating, 3-line overview). **For You**: up to 5 recent diary titles (rated ≥ 3.5★ first, then unrated) seed TMDB recommendations, merged + scored, watched/watchlisted titles excluded, top 12; trending as a fallback |
+| Half-star ratings (Phase 1) | 0.5–5 in half steps (`numeric(2,1)` + check). Tap the left half of a star for ½. Stats averages handle halves |
+| Blog posts (Phase 1) | Write / edit / delete a post about a movie from its page, spoiler posts blurred until tapped. Visibility follows the author's profile privacy (public → everyone signed in, friends → accepted friends, private → only the author); guests can't post. Listed on the movie page and the author's profile. `media_type` column ready for TV (Phase 2) |
 
 ---
 

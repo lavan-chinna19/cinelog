@@ -2,11 +2,12 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { Check, Globe, Lock, MessageCircle, Pencil, UserCheck, UserMinus, UserPlus, Users } from 'lucide-react';
+import { Check, Globe, Lock, MessageCircle, Pencil, PenLine, UserCheck, UserMinus, UserPlus, Users } from 'lucide-react';
 import { formatDate, type Profile } from '@cinelog/shared';
 import { getApi } from '@/lib/api';
 import { useAsync } from '@/lib/useAsync';
-import { MovieCard, PosterGrid } from './movies/MovieCard';
+import { MovieCard, PosterGrid, movieHref } from './movies/MovieCard';
+import { BlogPostCard } from './blog/BlogPosts';
 import { Avatar, Badge, Button, EmptyState, PosterGridSkeleton, Skeleton, useToast } from './ui';
 
 const PRIVACY = { public: { icon: Globe, label: 'Public' }, friends: { icon: Users, label: 'Friends only' }, private: { icon: Lock, label: 'Private' } };
@@ -18,6 +19,8 @@ export function ProfileView({ profile, isMe }: { profile: Profile; isMe: boolean
   const [busy, setBusy] = useState(false);
   const summary = useAsync(() => api.profiles.summary(profile.id), [profile.id]);
   const recent = useAsync(async () => (summary.data?.can_view_activity || isMe ? (await api.diary.page({ userId: profile.id, pageSize: 12 })).items : []), [profile.id, summary.data?.can_view_activity]);
+  // RLS returns only the posts this viewer may read (author's privacy: public / friends / private).
+  const posts = useAsync(() => api.blogs.byAuthor(profile.id), [profile.id, summary.data?.friendship?.status]);
   const s = summary.data;
   const P = PRIVACY[profile.privacy];
 
@@ -65,7 +68,20 @@ export function ProfileView({ profile, isMe }: { profile: Profile; isMe: boolean
         {summary.loading || recent.loading ? <PosterGridSkeleton count={6} />
           : !s?.can_view_activity && !isMe ? <EmptyState icon={<Lock className="h-7 w-7" />} title="This diary is private" body={profile.privacy === 'friends' ? 'Become friends to see what they watch.' : 'Only they can see their movies.'} />
           : !recent.data?.length ? <EmptyState title="No movies logged yet" />
-          : <PosterGrid>{recent.data.map((e) => <MovieCard key={e.id} title={e.title} poster={e.poster_path} date={formatDate(e.watched_on)} rating={e.rating} />)}</PosterGrid>}
+          : <PosterGrid>{recent.data.map((e) => <MovieCard key={e.id} title={e.title} poster={e.poster_path} date={formatDate(e.watched_on)} rating={e.rating} href={movieHref(e.tmdb_id)} />)}</PosterGrid>}
+      </section>
+
+      <section>
+        <h2 className="mb-4 font-heading text-lg font-semibold">Posts</h2>
+        {posts.loading ? <PosterGridSkeleton count={2} />
+          : posts.error ? <p className="text-sm text-notify">{posts.error}</p>
+          : !posts.data?.length
+            ? (isMe
+                ? <EmptyState icon={<PenLine className="h-7 w-7" />} title="No posts yet" body={profile.is_guest ? 'Create a free account to write about movies.' : 'Open any movie and tap “Write a post”. Who can read them follows your privacy setting.'} />
+                : <EmptyState icon={profile.privacy === 'public' ? <PenLine className="h-7 w-7" /> : <Lock className="h-7 w-7" />}
+                    title={profile.privacy === 'public' || f?.status === 'accepted' && profile.privacy === 'friends' ? 'No posts yet' : 'Posts are hidden'}
+                    body={profile.privacy === 'private' ? 'Only they can read their posts.' : profile.privacy === 'friends' && f?.status !== 'accepted' ? 'Become friends to read their posts.' : undefined} />)
+            : <div className="grid gap-3 md:grid-cols-2">{posts.data.map((p) => <BlogPostCard key={p.id} post={p} mine={isMe} showMovie />)}</div>}
       </section>
     </div>
   );

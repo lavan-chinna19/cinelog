@@ -1,3 +1,4 @@
+import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, RefreshControl, View } from 'react-native';
 import { colors, releaseYear, statusLabel, type WatchlistEntry, type WatchlistSort, type WatchlistStatus } from '@cinelog/shared';
@@ -10,6 +11,7 @@ import { Badge, Button, Chips, Empty, ErrorText, Field, Poster, PosterGridSkelet
 type Filter = WatchlistStatus | 'all';
 
 export default function Watchlist() {
+  const router = useRouter();
   const toast = useToast();
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState<WatchlistSort>('recent');
@@ -81,6 +83,7 @@ export default function Watchlist() {
           </View>
           <T style={{ lineHeight: 21 }}>{detail.movie.overview ?? 'No overview available.'}</T>
           <Button icon="eye-outline" title="Mark as Watched" onPress={() => { setWatching(detail); setDetail(null); }} />
+          <Button variant="secondary" icon="film-outline" title="Movie page" onPress={() => { const id = detail.movie.tmdb_id; setDetail(null); router.push(`/movie/${id}`); }} />
           <View style={{ flexDirection: 'row', gap: 10 }}>
             <Button style={{ flex: 1 }} variant="secondary" small title={detail.status === 'want_to_watch' ? 'Start watching' : 'Back to Want to Watch'}
               onPress={() => setStatus(detail, detail.status === 'want_to_watch' ? 'currently_watching' : 'want_to_watch')} />

@@ -6,7 +6,7 @@ import {
   View, type TextInputProps, type TextStyle, type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, posterUrl, type PosterSize } from '@cinelog/shared';
+import { colors, formatRating, nextRating, posterUrl, ratingFromTap, starFill, type PosterSize } from '@cinelog/shared';
 
 export const F = { h: 'SpaceGrotesk_700Bold', hm: 'SpaceGrotesk_600SemiBold', b: 'Inter_400Regular', bm: 'Inter_500Medium', bs: 'Inter_600SemiBold', a: 'PlayfairDisplay_400Regular_Italic' };
 
@@ -101,14 +101,29 @@ export function Avatar({ url, name, size = 40, online }: { url?: string | null; 
   );
 }
 
-export function Stars({ value, onChange, size = 18 }: { value: number | null; onChange?: (v: number | null) => void; size?: number }) {
+/** Half-star rating. Tap the left half of a star for .5, the right half for a whole star; tap the same value again to clear. */
+export function Stars({ value, onChange, size = 18, showValue }: { value: number | null; onChange?: (v: number | null) => void; size?: number; showValue?: boolean }) {
   return (
-    <View style={{ flexDirection: 'row', gap: 4 }}>
-      {[1, 2, 3, 4, 5].map((n) => (
-        <Pressable key={n} disabled={!onChange} onPress={() => onChange?.(value === n ? null : n)} hitSlop={6} accessibilityLabel={`${n} stars`}>
-          <Ionicons name={n <= (value ?? 0) ? 'star' : 'star-outline'} size={size} color={n <= (value ?? 0) ? colors.amber : colors.border} />
-        </Pressable>
-      ))}
+    <View style={{ flexDirection: 'row', gap: 4, alignItems: 'center' }} accessibilityLabel={value ? `Rated ${formatRating(value)} out of 5` : 'Not rated'}>
+      {[1, 2, 3, 4, 5].map((n) => {
+        const fill = starFill(value, n);
+        const icon = fill === 'full' ? 'star' : fill === 'half' ? 'star-half' : 'star-outline';
+        return (
+          <View key={n} style={{ width: size, height: size }}>
+            <Ionicons name={icon} size={size} color={fill === 'empty' ? colors.border : colors.amber} />
+            {onChange && (
+              <View style={[StyleSheet.absoluteFill, { flexDirection: 'row' }]}>
+                {[true, false].map((left) => {
+                  const v = ratingFromTap(n, left);
+                  return <Pressable key={String(left)} style={{ flex: 1 }} hitSlop={{ top: 8, bottom: 8, left: left ? 2 : 0, right: left ? 0 : 2 }}
+                    onPress={() => onChange(nextRating(value, v))} accessibilityRole="button" accessibilityLabel={`${formatRating(v)} stars`} />;
+                })}
+              </View>
+            )}
+          </View>
+        );
+      })}
+      {showValue ? <Text style={{ marginLeft: 6, color: colors.textMuted, fontFamily: F.bm, fontSize: 13, minWidth: 24 }}>{value ? formatRating(value) : ''}</Text> : null}
     </View>
   );
 }

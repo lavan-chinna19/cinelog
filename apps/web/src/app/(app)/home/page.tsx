@@ -1,12 +1,13 @@
 'use client';
 import Link from 'next/link';
 import { useState } from 'react';
-import { BookOpen, Bookmark, CalendarDays, Gift, Plus, Users } from 'lucide-react';
+import { BookOpen, Bookmark, CalendarDays, Gift, Plus, Sparkles, Users } from 'lucide-react';
 import { filterByRange, releaseYear, timeAgo } from '@cinelog/shared';
 import { getApi } from '@/lib/api';
 import { useAsync } from '@/lib/useAsync';
 import { useSession } from '@/components/SessionProvider';
-import { MovieCard, PosterGrid } from '@/components/movies/MovieCard';
+import { MovieCard, PosterGrid, movieHref } from '@/components/movies/MovieCard';
+import { MovieSearch } from '@/components/movies/MovieSearch';
 import { QuickAddModal } from '@/components/movies/QuickAddModal';
 import { Avatar, Badge, Button, EmptyState, ErrorState, ListSkeleton, Poster, PosterGridSkeleton, Skeleton, StarRating, useToast } from '@/components/ui';
 
@@ -45,6 +46,8 @@ export default function HomePage() {
     return { activity, recs };
   }, []);
 
+  const forYou = useAsync(() => api.suggestions.forYou(12), []);
+
   const h = core.data?.history ?? [];
   const w = core.data?.watchlist ?? [];
 
@@ -58,6 +61,10 @@ export default function HomePage() {
         <Button onClick={() => setQuickAdd(true)}><Plus className="h-4 w-4" /> Quick Add Movie</Button>
       </div>
 
+      <section aria-label="Search movies" className="animate-fade-up">
+        <MovieSearch autoFocus={false} hint={false} overviewLines={3} hrefFor={(m) => movieHref(m.tmdb_id)} />
+      </section>
+
       {core.error && <ErrorState message={core.error} onRetry={() => core.reload()} />}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {core.loading ? Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-32" />) : <>
@@ -68,16 +75,29 @@ export default function HomePage() {
         </>}
       </div>
 
+      <Section title="For You">
+        {forYou.error ? <ErrorState message={forYou.error} onRetry={() => forYou.reload()} />
+          : forYou.loading ? <PosterGridSkeleton count={6} />
+          : !forYou.data?.items.length ? <EmptyState icon={<Sparkles className="h-7 w-7" />} title="No suggestions yet" body="Rate a few movies in your diary and we'll find more like them." />
+          : <>
+              <p className="-mt-2 text-xs text-ink-muted">{forYou.data.source === 'history' ? 'Based on movies you rated highly or watched recently.' : 'Trending this week. Log and rate movies to personalise this.'}</p>
+              <PosterGrid>{forYou.data.items.map((m) => (
+                <MovieCard key={m.tmdb_id} title={m.title} poster={m.poster_path} date={m.release_date} href={movieHref(m.tmdb_id)}
+                  footer={m.because.length ? <p className="line-clamp-1 text-[11px] text-lavender" title={`Because you liked ${m.because.join(', ')}`}>Because you liked {m.because[0]}</p> : undefined} />
+              ))}</PosterGrid>
+            </>}
+      </Section>
+
       <Section title="Recently watched" href="/diary">
         {core.loading ? <PosterGridSkeleton count={6} /> : h.length === 0
           ? <EmptyState icon={<BookOpen className="h-7 w-7" />} title="Your diary is empty" body="Log a movie you've watched and it lands here with the date." action={<Button onClick={() => setQuickAdd(true)}>Log a movie</Button>} />
-          : <PosterGrid>{h.slice(0, 6).map((e) => <MovieCard key={e.id} title={e.title} poster={e.poster_path} date={e.watched_on} rating={e.rating} />)}</PosterGrid>}
+          : <PosterGrid>{h.slice(0, 6).map((e) => <MovieCard key={e.id} title={e.title} poster={e.poster_path} date={e.watched_on} rating={e.rating} href={movieHref(e.tmdb_id)} />)}</PosterGrid>}
       </Section>
 
       <Section title="Recently added to your watchlist" href="/watchlist">
         {core.loading ? <PosterGridSkeleton count={6} /> : w.length === 0
           ? <EmptyState icon={<Bookmark className="h-7 w-7" />} title="Nothing queued up" body="Search for a movie and save it for movie night." action={<Button variant="secondary" onClick={() => setQuickAdd(true)}>Find a movie</Button>} />
-          : <PosterGrid>{w.slice(0, 6).map((e) => <MovieCard key={e.id} title={e.movie.title} poster={e.movie.poster_path} date={e.movie.release_date}
+          : <PosterGrid>{w.slice(0, 6).map((e) => <MovieCard key={e.id} title={e.movie.title} poster={e.movie.poster_path} date={e.movie.release_date} href={movieHref(e.movie.tmdb_id)}
               badge={e.recommender ? <Badge tone="lavender">by @{e.recommender.username}</Badge> : undefined} />)}</PosterGrid>}
       </Section>
 
@@ -89,7 +109,7 @@ export default function HomePage() {
                 <li key={a.id} className="flex items-center gap-3 rounded-2xl border border-line bg-surface/60 p-3">
                   <Link href={`/u/${a.user.username}`}><Avatar url={a.user.avatar_url} name={a.user.username} size={38} /></Link>
                   <div className="min-w-0 flex-1 text-sm">
-                    <p><Link href={`/u/${a.user.username}`} className="font-medium hover:text-amber">@{a.user.username}</Link> <span className="text-ink-muted">watched</span> <span className="font-medium">{a.title}</span></p>
+                    <p><Link href={`/u/${a.user.username}`} className="font-medium hover:text-amber">@{a.user.username}</Link> <span className="text-ink-muted">watched</span> <Link href={movieHref(a.tmdb_id)} className="font-medium hover:text-amber">{a.title}</Link></p>
                     <div className="flex items-center gap-2 text-xs text-ink-muted">{a.rating ? <StarRating value={a.rating} size={11} /> : null}<span>{timeAgo(a.created_at)}</span></div>
                   </div>
                   <Poster path={a.poster_path} title={a.title} size="w92" className="w-10 shrink-0" />
@@ -101,7 +121,7 @@ export default function HomePage() {
             ? <EmptyState icon={<Gift className="h-7 w-7" />} title="No recommendations yet" body="When a friend recommends a movie in chat, it shows up here." />
             : <ul className="space-y-2">{social.data.recs.map((r) => (
                 <li key={r.id} className="flex gap-3 rounded-2xl border border-line bg-surface/60 p-3">
-                  <Poster path={r.movie.poster_path} title={r.movie.title} size="w154" className="w-14 shrink-0" />
+                  <Link href={movieHref(r.movie.tmdb_id)} className="shrink-0"><Poster path={r.movie.poster_path} title={r.movie.title} size="w154" className="w-14" /></Link>
                   <div className="min-w-0 flex-1">
                     <p className="font-medium">{r.movie.title} <span className="text-ink-muted">({releaseYear(r.movie.release_date)})</span></p>
                     <p className="text-xs text-lavender">from @{r.sender?.username}</p>
@@ -118,7 +138,7 @@ export default function HomePage() {
         </Section>
       </div>
 
-      <QuickAddModal open={quickAdd} onClose={() => setQuickAdd(false)} onChanged={() => core.reload(true)} />
+      <QuickAddModal open={quickAdd} onClose={() => setQuickAdd(false)} onChanged={() => { core.reload(true); forYou.reload(true); }} />
     </div>
   );
 }

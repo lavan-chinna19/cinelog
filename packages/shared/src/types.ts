@@ -127,9 +127,15 @@ export interface ProfileSummary {
   friendship: { id: string; status: 'pending' | 'accepted'; direction: 'incoming' | 'outgoing' } | null;
 }
 
+export type MediaType = 'movie' | 'tv';
+
 /** TMDB search result, normalised. */
 export interface TmdbMovie {
   tmdb_id: number;
+  /** 'movie' unless it came from a TV endpoint (Phase 2). */
+  media_type?: MediaType;
+  /** TMDB community score, 0–10. */
+  vote_average?: number | null;
   title: string;
   release_date: string | null;
   poster_path: string | null;
@@ -140,3 +146,41 @@ export interface TmdbMovie {
 }
 
 export interface Page<T> { items: T[]; page: number; hasMore: boolean }
+
+export interface CastMember { id: number; name: string; character: string | null; profile_path: string | null }
+
+export interface WatchProvider { provider_id: number; provider_name: string; logo_path: string | null }
+/** One region's "where to watch" data (TMDB, powered by JustWatch). */
+export interface WatchProviders {
+  region: string;
+  /** TMDB page that links out to the JustWatch offers. */
+  link: string | null;
+  stream: WatchProvider[];
+  rent: WatchProvider[];
+  buy: WatchProvider[];
+  free: WatchProvider[];
+}
+
+export interface MovieDetails extends TmdbMovie {
+  tagline: string | null;
+  cast: CastMember[];
+  directors: string[];
+  imdb_id: string | null;
+  wikidata_id: string | null;
+  providers: WatchProviders | null;
+}
+
+export interface BlogPost {
+  id: string;
+  author_id: string;
+  tmdb_id: number;
+  media_type: MediaType;
+  title: string;
+  poster_path: string | null;
+  post_title: string;
+  body: string;
+  has_spoilers: boolean;
+  created_at: string;
+  updated_at: string;
+  author?: ProfileLite | null;
+}

@@ -3,11 +3,15 @@
 // schemas, then walks the core user journey as two different signed-in users,
 // checking RLS and RPC behaviour along the way.
 //
-//   cd supabase/tests && npm i @electric-sql/pglite @electric-sql/pglite/contrib && node rls.test.mjs
+//   cd supabase/tests && npm i @electric-sql/pglite && node rls.test.mjs
+// Applies every migration in supabase/migrations in order (override the folder with MIG_DIR,
+// or a single file with MIG for the old behaviour).
 import { PGlite } from '@electric-sql/pglite';
 import { citext } from '@electric-sql/pglite/contrib/citext';
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
 const db = new PGlite({ extensions: { citext, pg_trgm } });
@@ -15,7 +19,10 @@ const db = new PGlite({ extensions: { citext, pg_trgm } });
 const STUBS = `
 create role anon nologin; create role authenticated nologin;
 create schema auth; create schema storage; create schema extensions;
-create table auth.users (id uuid primary key, email text unique, raw_user_meta_data jsonb default '{}'::jsonb);
+create table auth.users (id uuid primary key, email text unique, raw_user_meta_data jsonb default '{}'::jsonb, is_anonymous boolean not null default false);
+create function auth.jwt() returns jsonb language sql stable as
+  $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
+grant execute on function auth.jwt() to anon, authenticated;
 create function auth.uid() returns uuid language sql stable as
   $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
 create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
@@ -35,8 +42,10 @@ const A = '11111111-1111-1111-1111-111111111111';
 const B = '22222222-2222-2222-2222-222222222222';
 const C = '33333333-3333-3333-3333-333333333333';
 
+const GUESTS = new Set();
 async function as(uid, sql, params = []) {
-  await db.exec(`reset role; select set_config('request.jwt.claim.sub', '${uid ?? ''}', false); set role ${uid ? 'authenticated' : 'anon'};`);
+  const claims = JSON.stringify(uid ? { sub: uid, is_anonymous: GUESTS.has(uid) } : {});
+  await db.exec(`reset role; select set_config('request.jwt.claim.sub', '${uid ?? ''}', false); select set_config('request.jwt.claims', '${claims}', false); set role ${uid ? 'authenticated' : 'anon'};`);
   try { return await db.query(sql, params); } finally { await db.exec('reset role;'); }
 }
 async function fails(uid, sql, params, label) {
@@ -48,8 +57,10 @@ async function fails(uid, sql, params, label) {
 const ok = (label) => console.log('  ✓', label);
 
 await db.exec(STUBS);
-await db.exec(readFileSync(new URL('../migrations/20261103000000_init.sql', import.meta.url), 'utf8'));
-ok('migration applied');
+const migDir = process.env.MIG_DIR ?? fileURLToPath(new URL('../migrations/', import.meta.url));
+const migFiles = process.env.MIG ? [process.env.MIG] : readdirSync(migDir).filter((f) => f.endsWith('.sql')).sort().map((f) => join(migDir, f));
+for (const f of migFiles) await db.exec(readFileSync(f, 'utf8'));
+ok(`migrations applied (${migFiles.length})`);
 
 // sign-ups (trigger creates profiles)
 await db.query(`insert into auth.users (id, email, raw_user_meta_data) values
@@ -73,12 +84,12 @@ await as(A, `update watchlist set status='currently_watching' where id=$1`, [add
 await fails(A, `update watchlist set recommended_by=$1 where id=$2`, [B, add1.watchlist_id], 'forging recommended_by');
 
 // mark as watched → diary
-const hid = (await as(A, `select mark_as_watched($1, null, 5::smallint, 'Mind-bending') id`, [add1.watchlist_id])).rows[0].id;
+const hid = (await as(A, `select mark_as_watched($1, null, 5, 'Mind-bending') id`, [add1.watchlist_id])).rows[0].id;
 assert.equal((await as(A, 'select count(*)::int n from watchlist')).rows[0].n, 0);
 const h = (await as(A, 'select * from watch_history where id=$1', [hid])).rows[0];
-assert.equal(h.title, 'Inception'); assert.equal(h.rating, 5); assert.ok(h.watched_on); ok('mark as watched moves to diary with date');
+assert.equal(h.title, 'Inception'); assert.equal(Number(h.rating), 5); assert.ok(h.watched_on); ok('mark as watched moves to diary with date');
 await as(A, `update watch_history set watched_on='2026-10-01', note='edited' where id=$1`, [hid]); ok('diary date/note editable');
-await as(A, `select log_watch($1, '2026-10-20', 4::smallint, 'Rewatch')`, [mid]);
+await as(A, `select log_watch($1, '2026-10-20', 4.5, 'Rewatch')`, [mid]);
 assert.equal((await as(A, 'select count(*)::int n from watch_history where movie_id=$1', [mid])).rows[0].n, 2); ok('rewatches stored separately');
 await fails(B, `update watch_history set note='hack' where id=$1 returning id`, [hid], 'other user editing diary')
   .catch(async () => { // RLS update on invisible rows affects 0 rows rather than erroring
@@ -141,8 +152,84 @@ assert.equal((await as(A, 'select recommended_by from watch_history where id=$1'
 await as(B, `delete from friendships`);
 assert.equal((await as(A, 'select count(*)::int n from friendships')).rows[0].n, 0); ok('remove friend');
 
+// ── Phase 1: half-star ratings ──
+const hh = (await as(A, `select log_watch($1, '2026-11-20', 3.5, 'half') id`, [mid])).rows[0].id;
+assert.equal(Number((await as(A, 'select rating from watch_history where id=$1', [hh])).rows[0].rating), 3.5); ok('half rating 3.5 accepted (log_watch)');
+await as(A, `update watch_history set rating=0.5 where id=$1`, [hh]); ok('rating 0.5 accepted (update)');
+await as(A, `update watch_history set rating=5 where id=$1`, [hh]); ok('rating 5 accepted');
+await fails(A, `update watch_history set rating=0.3 where id=$1`, [hh], 'rating 0.3 rejected');
+await fails(A, `update watch_history set rating=5.5 where id=$1`, [hh], 'rating 5.5 rejected');
+await fails(A, `update watch_history set rating=0 where id=$1`, [hh], 'rating 0 rejected');
+await fails(A, `update watch_history set rating=2.25 where id=$1`, [hh], 'rating 2.25 rejected');
+await fails(A, `select log_watch($1, '2026-11-20', 0.3, null)`, [mid], 'log_watch with 0.3 rejected');
+await as(A, `update watch_history set rating=null where id=$1`, [hh]); ok('rating can be cleared');
+const wl3 = (await as(A, `select add_to_watchlist($1) r`, [mid])).rows[0].r;
+const hm = (await as(A, `select mark_as_watched($1, null, 4.5, null) id`, [wl3.watchlist_id])).rows[0].id;
+assert.equal(Number((await as(A, 'select rating from watch_history where id=$1', [hm])).rows[0].rating), 4.5); ok('mark_as_watched accepts 4.5');
+await fails(null, `select log_watch($1, null, 4, null)`, [mid], 'anon cannot call log_watch');
+
+// ── Phase 1: blog posts (visibility follows the author's profile privacy) ──
+const G = '44444444-4444-4444-4444-444444444444';
+await db.query(`insert into auth.users (id, email, is_anonymous) values ($1, null, true)`, [G]); GUESTS.add(G);
+const fr2 = (await as(A, `select send_friend_request($1) r`, [B])).rows[0].r;
+await as(B, `select respond_friend_request($1, true)`, [fr2.id]); // A and B are friends again; C is a stranger
+const postId = (await as(A, `insert into blog_posts (tmdb_id, title, poster_path, post_title, body, has_spoilers)
+  values (27205, 'Inception', '/p.jpg', 'Dreams within dreams', 'That ending…', true) returning id`)).rows[0].id;
+const post = (await as(A, 'select * from blog_posts where id=$1', [postId])).rows[0];
+assert.equal(post.author_id, A); assert.equal(post.media_type, 'movie'); ok('author creates a post (author_id defaults to self, media_type movie)');
+const seen = async (u) => (await as(u, 'select count(*)::int n from blog_posts')).rows[0].n;
+await as(A, `update profiles set privacy='friends' where id=$1`, [A]);
+assert.equal(await seen(A), 1); assert.equal(await seen(B), 1); assert.equal(await seen(C), 0); assert.equal(await seen(G), 0);
+ok('privacy friends: author + friend read, stranger and guest cannot');
+await as(A, `update profiles set privacy='public' where id=$1`, [A]);
+assert.equal(await seen(B), 1); assert.equal(await seen(C), 1); assert.equal(await seen(G), 1);
+ok('privacy public: every signed-in user reads');
+await fails(null, 'select * from blog_posts', [], 'anon cannot read posts even when public');
+await as(A, `update profiles set privacy='private' where id=$1`, [A]);
+assert.equal(await seen(A), 1); assert.equal(await seen(B), 0); assert.equal(await seen(C), 0);
+ok('privacy private: only the author reads');
+await as(A, `update profiles set show_diary=false, privacy='public' where id=$1`, [A]);
+assert.equal(await seen(C), 1); ok('"share my diary" off does not hide public posts');
+await as(A, `update profiles set show_diary=true, privacy='friends' where id=$1`, [A]);
+await fails(G, `insert into blog_posts (tmdb_id, title, post_title, body) values (1, 'X', 'Guest post', 'hi')`, [], 'guest cannot insert a post');
+await as(C, `insert into blog_posts (tmdb_id, title, post_title, body) values (1, 'X', 'Real user post', 'hi')`); ok('non-guest stranger can post on their own profile');
+await fails(C, `insert into blog_posts (author_id, tmdb_id, title, post_title, body) values ($1, 1, 'X', 'Forged', 'hi')`, [A], 'posting as someone else');
+await fails(A, `insert into blog_posts (tmdb_id, title, post_title, body) values (1, 'X', 'Empty', '   ')`, [], 'empty body rejected');
+await fails(A, `insert into blog_posts (tmdb_id, title, post_title, body) values (1, 'X', $1, 'b')`, ['x'.repeat(121)], 'post title over 120 chars rejected');
+await fails(A, `insert into blog_posts (tmdb_id, title, post_title, body) values (1, 'X', 't', $1)`, ['x'.repeat(10001)], 'body over 10000 chars rejected');
+await fails(A, `insert into blog_posts (tmdb_id, media_type, title, post_title, body) values (1, 'book', 'X', 't', 'b')`, [], 'unknown media_type rejected');
+await as(A, `insert into blog_posts (tmdb_id, media_type, title, post_title, body) values (1399, 'tv', 'Game of Thrones', 'Series ready', 'b')`); ok('media_type tv accepted (Phase 2 ready)');
+await as(A, `update blog_posts set post_title='Edited', has_spoilers=false where id=$1`, [postId]);
+assert.equal((await as(A, 'select post_title from blog_posts where id=$1', [postId])).rows[0].post_title, 'Edited'); ok('author edits own post');
+await fails(A, `update blog_posts set author_id=$1 where id=$2`, [B, postId], 'changing a post author (column grant)');
+assert.equal((await as(B, `update blog_posts set body='hack' where id=$1 returning id`, [postId])).rows.length, 0); ok('blocked: friend editing post (0 rows)');
+assert.equal((await as(B, `delete from blog_posts where id=$1 returning id`, [postId])).rows.length, 0); ok('blocked: friend deleting post (0 rows)');
+await as(A, `delete from blog_posts where id=$1`, [postId]);
+assert.equal((await as(A, 'select count(*)::int n from blog_posts where id=$1', [postId])).rows[0].n, 0); ok('author deletes own post');
+await as(B, `delete from friendships`);
+
 // storage
 await as(A, `insert into storage.objects (bucket_id, name) values ('avatars', $1)`, [`${A}/me.png`]);
 await fails(A, `insert into storage.objects (bucket_id, name) values ('avatars', $1)`, [`${B}/x.png`], 'uploading into another user\'s avatar folder');
+
+// ── Upgrade path: existing integer ratings survive the Phase 1 migration ──
+{
+  const db2 = new PGlite({ extensions: { citext, pg_trgm } });
+  await db2.exec(STUBS);
+  const before = migFiles.filter((f) => !f.includes('20261203000000'));
+  const phase1 = migFiles.find((f) => f.includes('20261203000000'));
+  if (phase1 && !process.env.MIG) {
+    for (const f of before) await db2.exec(readFileSync(f, 'utf8'));
+    await db2.query(`insert into auth.users (id, email, raw_user_meta_data) values ($1,'old@x.io','{"username":"old"}')`, [A]);
+    await db2.exec(`insert into movies (id, tmdb_id, title) values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 'Old')`);
+    await db2.exec(`insert into watch_history (user_id, movie_id, tmdb_id, title, rating) values
+      ('${A}', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 'Old', 4), ('${A}', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 'Old', null)`);
+    await db2.exec(readFileSync(phase1, 'utf8'));
+    const r = (await db2.query(`select rating::text r from watch_history order by rating nulls last`)).rows.map((x) => x.r);
+    assert.deepEqual(r, ['4.0', null]); ok('existing ratings kept through the migration (4 → 4.0, null stays null)');
+    const t = (await db2.query(`select data_type, numeric_precision p, numeric_scale s from information_schema.columns where table_name='watch_history' and column_name='rating'`)).rows[0];
+    assert.equal(t.data_type, 'numeric'); assert.equal(t.p, 2); assert.equal(t.s, 1); ok('rating column is numeric(2,1)');
+  }
+}
 
 console.log('\nAll database checks passed.');

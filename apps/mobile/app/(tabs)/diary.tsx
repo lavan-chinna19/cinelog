@@ -1,3 +1,4 @@
+import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, RefreshControl, View } from 'react-native';
 import { calendarMonth, colors, filterByRange, formatDate, groupByMonth, inMonth, MONTHS, type DiaryEntry, type Range } from '@cinelog/shared';
@@ -11,6 +12,7 @@ type Scope = Range | 'custom';
 type View_ = 'timeline' | 'calendar';
 
 export default function Diary() {
+  const router = useRouter();
   const toast = useToast();
   const now = new Date();
   const [scope, setScope] = useState<Scope>('all');
@@ -114,6 +116,7 @@ export default function Diary() {
           </View>
           <Card style={{ backgroundColor: colors.bg }}><T style={{ lineHeight: 21 }}>{open.note || 'No note for this viewing.'}</T></Card>
           <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Button small variant="secondary" icon="film-outline" onPress={() => { const id = open.tmdb_id; setOpen(null); router.push(`/movie/${id}`); }} />
             <Button style={{ flex: 1 }} small variant="secondary" icon="create-outline" title="Edit" onPress={() => { setEditing(open); setOpen(null); }} />
             <Button style={{ flex: 1 }} small variant="lavender" icon="refresh" title="Rewatch" onPress={() => { setRewatch(open); setOpen(null); }} />
             <Button small variant="danger" icon="trash-outline" onPress={() => remove(open)} />

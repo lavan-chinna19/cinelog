@@ -117,3 +117,164 @@ describe('validation + helpers', () => {
       .toBe('@ben recommended Heat');
   });
 });
+
+// ───────────── Phase 1: half-star ratings, links, suggestions ─────────────
+import { formatRating, isValidRating, nextRating, normalizeRating, ratingFromTap, starFill } from './ratings';
+import { averageRating, ratingDistribution } from './stats';
+import { mergeSuggestions, pickSeeds } from './suggestions';
+import { parseWatchProviders, rentOrBuy, resolveWikipediaUrl, wikipediaArticleUrl, wikipediaSearchUrl } from './links';
+import { normaliseDetails, normaliseTmdb } from './tmdb';
+import { validateBlogPost } from './validation';
+import type { TmdbMovie } from './types';
+
+describe('half-star ratings', () => {
+  it('validates 0.5–5 in half steps', () => {
+    for (const ok of [0.5, 1, 2.5, 4.5, 5]) expect(isValidRating(ok)).toBe(true);
+    for (const bad of [0, 0.3, 2.25, 5.5, -1, NaN, '4' as any, null]) expect(isValidRating(bad)).toBe(false);
+  });
+  it('normalises to the nearest half and clamps', () => {
+    expect(normalizeRating(3.74)).toBe(3.5);
+    expect(normalizeRating(3.76)).toBe(4);
+    expect(normalizeRating('4.5')).toBe(4.5);
+    expect(normalizeRating(9)).toBe(5);
+    expect(normalizeRating(0.1)).toBe(0.5);
+    expect(normalizeRating(null)).toBeNull();
+  });
+  it('left half of a star gives .5; tapping the same value clears', () => {
+    expect(ratingFromTap(4, true)).toBe(3.5);
+    expect(ratingFromTap(4, false)).toBe(4);
+    expect(ratingFromTap(1, true)).toBe(0.5);
+    expect(nextRating(3.5, 3.5)).toBeNull();
+    expect(nextRating(3.5, 4)).toBe(4);
+    expect(nextRating(null, 0.5)).toBe(0.5);
+  });
+  it('draws full / half / empty stars', () => {
+    expect([1, 2, 3, 4, 5].map((s) => starFill(3.5, s))).toEqual(['full', 'full', 'full', 'half', 'empty']);
+    expect([1, 2, 3, 4, 5].map((s) => starFill(null, s))).toEqual(['empty', 'empty', 'empty', 'empty', 'empty']);
+    expect(starFill(0.5, 1)).toBe('half');
+  });
+  it('formats', () => {
+    expect(formatRating(4)).toBe('4');
+    expect(formatRating(4.5)).toBe('4.5');
+    expect(formatRating(null)).toBe('—');
+  });
+  it('averages half ratings (numbers or numeric strings)', () => {
+    expect(averageRating([4.5, 3.5, '5', null])).toBe(4.3);
+    expect(averageRating([])).toBeNull();
+    const s = computeStats([{ watched_on: '2026-11-03', rating: 4.5 }, { watched_on: '2026-11-02', rating: '3.5' }, { watched_on: '2026-11-02', rating: null }], 'all', NOW);
+    expect(s.averageRating).toBe(4);
+    expect(s.ratedCount).toBe(2);
+  });
+  it('buckets the distribution by half star', () => {
+    const d = ratingDistribution([0.5, 4.5, 4.5, 5, null]);
+    expect(d).toHaveLength(10);
+    expect(d[0]).toEqual({ rating: 0.5, count: 1 });
+    expect(d[8]).toEqual({ rating: 4.5, count: 2 });
+    expect(d[9]).toEqual({ rating: 5, count: 1 });
+  });
+});
+
+const mv = (id: number, title = `M${id}`, vote = 7): TmdbMovie => ({ tmdb_id: id, title, release_date: null, poster_path: null, backdrop_path: null, overview: null, genres: [], runtime: null, vote_average: vote });
+
+describe('For You suggestions', () => {
+  const history = [
+    { tmdb_id: 1, title: 'Loved recent', rating: 5, watched_on: '2026-11-20' },
+    { tmdb_id: 2, title: 'Disliked', rating: 2, watched_on: '2026-11-19' },
+    { tmdb_id: 3, title: 'Unrated', rating: null, watched_on: '2026-11-18' },
+    { tmdb_id: 4, title: 'Liked older', rating: '3.5', watched_on: '2026-10-01' },
+    { tmdb_id: 1, title: 'Loved recent', rating: 1, watched_on: '2026-01-01' }, // older entry of #1 is ignored
+    { tmdb_id: 5, title: 'Liked 2', rating: 4, watched_on: '2026-09-01' },
+    { tmdb_id: 6, title: 'Liked 3', rating: 4.5, watched_on: '2026-08-01' },
+    { tmdb_id: 7, title: 'Liked 4', rating: 4, watched_on: '2026-07-01' },
+  ];
+  it('picks up to 5 seeds: liked (≥3.5) most recent first, then unrated, never disliked', () => {
+    const seeds = pickSeeds(history, 5);
+    expect(seeds.map((s) => s.tmdb_id)).toEqual([1, 4, 5, 6, 7]);
+    expect(pickSeeds(history, 10).map((s) => s.tmdb_id)).toEqual([1, 4, 5, 6, 7, 3]);
+    expect(seeds[0].weight).toBeGreaterThan(seeds[1].weight);
+    expect(pickSeeds([], 5)).toEqual([]);
+  });
+  it('merges, rewards overlap, excludes watched/watchlisted/seeds and limits', () => {
+    const seeds = pickSeeds(history, 3);
+    const out = mergeSuggestions([
+      { seed: seeds[0], results: [mv(100), mv(101), mv(1), mv(102)] },
+      { seed: seeds[1], results: [mv(101), mv(103), mv(200)] },
+      { seed: seeds[2], results: [mv(101), mv(100)] },
+    ], new Set([200]), 3);
+    expect(out.map((s) => s.tmdb_id)).toEqual([101, 100, 103]);
+    expect(out[0].because).toEqual(['Loved recent', 'Liked older', 'Liked 2']);
+    expect(out.find((s) => s.tmdb_id === 1)).toBeUndefined();
+    expect(out.find((s) => s.tmdb_id === 200)).toBeUndefined();
+  });
+  it('breaks ties with the TMDB score', () => {
+    const seed = { tmdb_id: 9, title: 'S', weight: 1, media_type: 'movie' as const };
+    const out = mergeSuggestions([{ seed, results: [mv(10, 'A', 5)] }, { seed: { ...seed, tmdb_id: 8 }, results: [mv(11, 'B', 9)] }], new Set(), 12);
+    expect(out[0].tmdb_id).toBe(11);
+  });
+});
+
+describe('links: Wikipedia + watch providers', () => {
+  it('builds article and search URLs', () => {
+    expect(wikipediaArticleUrl('Inception')).toBe('https://en.wikipedia.org/wiki/Inception');
+    expect(wikipediaArticleUrl('Spider-Man: No Way Home')).toBe('https://en.wikipedia.org/wiki/Spider-Man%3A_No_Way_Home');
+    expect(wikipediaSearchUrl('Dune', 2021)).toBe('https://en.wikipedia.org/w/index.php?search=Dune%20(2021%20film)');
+  });
+  it('resolves through Wikidata sitelinks and falls back to search', async () => {
+    const fake = async (url: string) => ({ ok: true, json: async () => ({ entities: { Q25188: { sitelinks: { enwiki: { title: 'Inception' } } } }, url }) });
+    expect(await resolveWikipediaUrl({ wikidataId: 'Q25188', title: 'Inception', year: 2010 }, fake)).toEqual({ url: 'https://en.wikipedia.org/wiki/Inception', exact: true });
+    const none = async () => ({ ok: true, json: async () => ({ entities: { Q1: { sitelinks: {} } } }) });
+    expect((await resolveWikipediaUrl({ wikidataId: 'Q1', title: 'X', year: 2020 }, none)).exact).toBe(false);
+    expect((await resolveWikipediaUrl({ wikidataId: null, title: 'X', year: 2020 })).url).toContain('search=X%20(2020%20film)');
+    const boom = async () => { throw new Error('offline'); };
+    expect((await resolveWikipediaUrl({ wikidataId: 'Q5', title: 'Y' }, boom)).exact).toBe(false);
+  });
+  it('parses the IN region and merges rent/buy', () => {
+    const results = {
+      US: { flatrate: [{ provider_id: 8, provider_name: 'Netflix', logo_path: '/n.jpg', display_priority: 1 }] },
+      IN: {
+        link: 'https://www.themoviedb.org/movie/27205/watch?locale=IN',
+        flatrate: [{ provider_id: 119, provider_name: 'Prime Video', logo_path: '/p.jpg', display_priority: 2 }, { provider_id: 8, provider_name: 'Netflix', logo_path: '/n.jpg', display_priority: 1 }],
+        rent: [{ provider_id: 2, provider_name: 'Apple TV', logo_path: '/a.jpg', display_priority: 3 }],
+        buy: [{ provider_id: 2, provider_name: 'Apple TV', logo_path: '/a.jpg', display_priority: 3 }, { provider_id: 3, provider_name: 'Google Play', logo_path: '/g.jpg', display_priority: 4 }],
+      },
+    };
+    const p = parseWatchProviders(results, 'IN')!;
+    expect(p.stream.map((x) => x.provider_name)).toEqual(['Netflix', 'Prime Video']);
+    expect(rentOrBuy(p)).toEqual([
+      { provider_id: 2, provider_name: 'Apple TV', logo_path: '/a.jpg', kinds: ['rent', 'buy'] },
+      { provider_id: 3, provider_name: 'Google Play', logo_path: '/g.jpg', kinds: ['buy'] },
+    ]);
+    expect(parseWatchProviders({ US: results.US }, 'IN')).toBeNull();
+    expect(parseWatchProviders({ IN: { link: 'x' } }, 'IN')).toBeNull();
+    expect(parseWatchProviders(undefined)).toBeNull();
+  });
+  it('normalises full movie details (cast, ids, providers)', () => {
+    const d = normaliseDetails({
+      id: 27205, title: 'Inception', release_date: '2010-07-15', vote_average: 8.4, runtime: 148, genres: [{ id: 28, name: 'Action' }],
+      credits: { cast: [{ id: 1, name: 'Leonardo DiCaprio', character: 'Cobb', profile_path: '/l.jpg' }], crew: [{ job: 'Director', name: 'Christopher Nolan' }] },
+      external_ids: { imdb_id: 'tt1375666', wikidata_id: 'Q25188' },
+      'watch/providers': { results: { IN: { flatrate: [{ provider_id: 8, provider_name: 'Netflix', logo_path: '/n.jpg' }] } } },
+    });
+    expect(d.genres).toEqual(['Action']);
+    expect(d.cast[0]).toEqual({ id: 1, name: 'Leonardo DiCaprio', character: 'Cobb', profile_path: '/l.jpg' });
+    expect(d.directors).toEqual(['Christopher Nolan']);
+    expect(d.wikidata_id).toBe('Q25188');
+    expect(d.providers?.stream[0].provider_name).toBe('Netflix');
+    expect(d.vote_average).toBe(8.4);
+    expect(d.media_type).toBe('movie');
+  });
+  it('normalises TV results generically (Phase 2 ready)', () => {
+    const t = normaliseTmdb({ id: 1399, name: 'Game of Thrones', first_air_date: '2011-04-17', genre_ids: [] });
+    expect(t).toMatchObject({ media_type: 'tv', title: 'Game of Thrones', release_date: '2011-04-17' });
+  });
+});
+
+describe('blog post validation', () => {
+  it('requires a title and body within limits', () => {
+    expect(validateBlogPost({ post_title: '  ', body: 'x' })).toMatch(/title/);
+    expect(validateBlogPost({ post_title: 't', body: ' ' })).toMatch(/Write/);
+    expect(validateBlogPost({ post_title: 'x'.repeat(121), body: 'b' })).toMatch(/120/);
+    expect(validateBlogPost({ post_title: 't', body: 'x'.repeat(10001) })).toMatch(/10,000/);
+    expect(validateBlogPost({ post_title: 'Great', body: 'Loved it' })).toBeNull();
+  });
+});
