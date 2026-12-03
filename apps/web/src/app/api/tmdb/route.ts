@@ -6,6 +6,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getServerSupabase } from '@/lib/supabase/server';
+import { lookupWatchLinks } from '@/lib/justwatch';
 
 export const dynamic = 'force-dynamic';
 
@@ -107,6 +108,16 @@ export async function POST(req: NextRequest) {
       }
       case 'trending': return json(await tmdb('/trending/movie/week'));
       case 'genres': return json(await tmdb('/genre/movie/list'));
+      case 'watch_links': {
+        // Direct per-platform links for one title (JustWatch offers), cached server-side; never errors.
+        const id = Number(body.id);
+        const mediaType = body.media_type === 'tv' ? 'tv' : 'movie';
+        const title = String(body.title ?? '').trim().slice(0, 200);
+        if (!Number.isInteger(id) || id <= 0 || !title) return json({ error: 'Invalid title' }, 400);
+        const region = /^[A-Za-z]{2}$/.test(String(body.region ?? '')) ? String(body.region).toUpperCase() : 'IN';
+        const year = /^\d{4}$/.test(String(body.year ?? '')) ? String(body.year) : null;
+        return json(await lookupWatchLinks({ tmdbId: id, mediaType, title, year, country: region }));
+      }
       case 'get': {
         const path = String(body.path ?? '');
         if (!ALLOWED_PATHS.some((re) => re.test(path))) return json({ error: 'Path not allowed' }, 400);

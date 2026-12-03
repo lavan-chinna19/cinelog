@@ -21,6 +21,7 @@ export default function Watchlist() {
   const [detail, setDetail] = useState<WatchlistEntry | null>(null);
   const [watching, setWatching] = useState<WatchlistEntry | null>(null);
   const { data, setData, loading, error, refreshing, reload } = useAsync(() => api.watchlist.list(), []);
+  const progress = useAsync(async () => new Map((await api.episodes.progressFor().catch(() => [])).map((p) => [p.tmdb_id, p])), []);
 
   const items = useMemo(() => {
     let r = filterByMedia(data ?? [], media, (e) => e.movie.media_type ?? e.media_type).filter((e) => filter === 'all' || e.status === filter);
@@ -65,7 +66,12 @@ export default function Watchlist() {
         renderItem={({ item: e }) => (
           <Pressable onPress={() => setDetail(e)} style={{ width: '31%', gap: 4 }}>
             <Poster path={e.movie.poster_path} size="w185" />
-            {e.status === 'currently_watching' && <View style={{ position: 'absolute', top: 6, left: 6 }}><Badge text="Watching" tone="amber" /></View>}
+            {(() => {
+              const p = e.movie.media_type === 'tv' ? progress.data?.get(e.movie.tmdb_id) : undefined;
+              if (p?.state === 'caught_up') return <View style={{ position: 'absolute', top: 6, left: 6 }}><Badge text="Caught up" tone="success" /></View>;
+              if (e.status === 'currently_watching') return <View style={{ position: 'absolute', top: 6, left: 6 }}><Badge text={p?.aired_total ? `${p.aired_watched}/${p.aired_total}` : 'Watching'} tone="amber" /></View>;
+              return null;
+            })()}
             {e.movie.media_type === 'tv' && <SeriesTag style={{ position: 'absolute', top: 6, right: 6 }} />}
             <T numberOfLines={1} style={{ fontSize: 13 }}>{e.movie.title}</T>
             <T v="small">{releaseYear(e.movie.release_date)}{e.movie.media_type === 'tv' && e.movie.number_of_seasons ? ` · ${e.movie.number_of_seasons}S` : ''}</T>

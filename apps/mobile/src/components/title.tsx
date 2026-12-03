@@ -1,39 +1,51 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Linking, Pressable, ScrollView, View } from 'react-native';
 import {
-  backdropUrl, colors, formatDate, lastWatchedOn, formatRating, formatTmdbScore, posterUrl, releaseYear, rentOrBuy, resolveWikipediaUrl, seasonsLabel, seriesStatusLabel,
-  type BlogPost, type MediaType, type MovieDetails, type SeasonSummary, type WatchProvider, type WatchProviders,
+  backdropUrl, colors, formatDate, lastWatchedOn, formatRating, formatTmdbScore, posterUrl, releaseYear, rentOrBuy, resolveProviderLink, resolveWikipediaUrl, seasonsLabel, seriesStatusLabel,
+  type BlogPost, type MediaType, type MovieDetails, type ProviderLink, type WatchLinkMap, type WatchProvider, type WatchProviders,
 } from '@cinelog/shared';
 import { api } from '@/lib/supabase';
 import { useAsync } from '@/lib/hooks';
 import { useSession } from '@/lib/session';
 import { Loading, WatchedSheet } from './movies';
 import { BlogEditorSheet, BlogPostCard } from './blog';
+import { EpisodeTracker } from './episodes';
 import { useToast } from './toast';
 import { Avatar, Badge, Button, Card, Empty, ErrorText, Poster, Screen, SectionHeader, Skeleton, Stars, T } from './ui';
 
-function Logo({ p, sub }: { p: WatchProvider; sub?: string }) {
+function Logo({ p, sub, link }: { p: WatchProvider; sub?: string; link?: ProviderLink | null }) {
   const uri = posterUrl(p.logo_path, 'w92');
   return (
-    <View style={{ width: 64, alignItems: 'center', gap: 4 }}>
+    <Pressable disabled={!link} onPress={() => link && Linking.openURL(link.url).catch(() => {})} accessibilityRole="link"
+      accessibilityLabel={link ? (link.kind === 'direct' ? `Open on ${p.provider_name}` : `Search ${p.provider_name}`) : p.provider_name}
+      style={({ pressed }) => [{ width: 64, alignItems: 'center', gap: 4 }, pressed && { opacity: 0.6 }]}>
       {uri ? <Image source={{ uri }} style={{ width: 46, height: 46, borderRadius: 12 }} /> : <View style={{ width: 46, height: 46, borderRadius: 12, backgroundColor: colors.surfaceRaised }} />}
       <T v="small" numberOfLines={2} style={{ textAlign: 'center', fontSize: 10 }}>{p.provider_name}</T>
       {sub ? <T v="small" style={{ fontSize: 10, color: colors.lavender }}>{sub}</T> : null}
-    </View>
+    </Pressable>
   );
 }
 
-/** India availability; hidden entirely when TMDB has no IN data. */
-function WhereToWatch({ providers }: { providers: WatchProviders | null }) {
+/** India availability; each logo opens the title on that platform (direct link → platform search → TMDB). Hidden when TMDB has no IN data. */
+function WhereToWatch({ providers, d }: { providers: WatchProviders | null; d: MovieDetails }) {
+  const [links, setLinks] = useState<WatchLinkMap | null>(null);
+  useEffect(() => {
+    if (!providers) return;
+    let alive = true;
+    api.titles.watchLinks(d).then((l) => { if (alive) setLinks(l); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [d.tmdb_id, d.media_type, !!providers]);
   if (!providers) return null;
   const rb = rentOrBuy(providers);
+  const link = (p: WatchProvider) => resolveProviderLink(p, d.title, links, providers.link);
   const Row = ({ label, items }: { label: string; items: (WatchProvider & { kinds?: string[] })[] }) => items.length ? (
     <View style={{ gap: 8 }}>
       <T v="small" style={{ letterSpacing: 0.8 }}>{label.toUpperCase()}</T>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>{items.map((p) => <Logo key={p.provider_id} p={p} sub={p.kinds?.join(' · ')} />)}</View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>{items.map((p) => <Logo key={p.provider_id} p={p} sub={p.kinds?.join(' · ')} link={link(p)} />)}</View>
     </View>
   ) : null;
   return (
@@ -45,7 +57,7 @@ function WhereToWatch({ providers }: { providers: WatchProviders | null }) {
       <Row label="Stream" items={providers.stream} />
       <Row label="Free" items={providers.free} />
       <Row label="Rent or buy" items={rb} />
-      <T v="small" style={{ fontSize: 10 }}>Availability from TMDB, powered by JustWatch.</T>
+      <T v="small" style={{ fontSize: 10 }}>Tap a logo to open it there. Availability from TMDB, powered by JustWatch.</T>
     </Card>
   );
 }
@@ -75,25 +87,6 @@ function Posts({ d }: { d: MovieDetails }) {
             onEdit={() => { setEditing(p); setWriting(true); }} onDelete={() => remove(p)} />)}
       <BlogEditorSheet visible={writing} onClose={() => setWriting(false)} movie={d} editing={editing}
         onSaved={(saved) => posts.setData((xs) => editing ? (xs ?? []).map((x) => (x.id === saved.id ? saved : x)) : [saved, ...(xs ?? [])])} />
-    </View>
-  );
-}
-
-/** Season list for a series: name, year, episode count. */
-function Seasons({ seasons }: { seasons: SeasonSummary[] }) {
-  if (!seasons.length) return null;
-  return (
-    <View style={{ gap: 8 }}>
-      <SectionHeader title={`Seasons · ${seasons.filter((x) => x.season_number > 0).length}`} />
-      {seasons.map((x) => (
-        <Card key={x.season_number} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 8 }}>
-          <Poster path={x.poster_path} size="w92" width={36} radius={6} />
-          <View style={{ flex: 1 }}>
-            <T style={{ fontFamily: 'Inter_600SemiBold', fontSize: 14 }} numberOfLines={1}>{x.name}</T>
-            <T v="small">{[x.air_date ? releaseYear(x.air_date) : null, `${x.episode_count} episode${x.episode_count === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</T>
-          </View>
-        </Card>
-      ))}
     </View>
   );
 }
@@ -129,6 +122,20 @@ export function TitleScreen({ mediaType }: { mediaType: MediaType }) {
       await Linking.openURL(url);
     } catch { toast('Could not open Wikipedia', 'error'); } finally { setWiki(false); }
   }
+  async function startWatching() {
+    setAdding(true);
+    try {
+      if (mine.data?.watchlist) await api.watchlist.setStatus(mine.data.watchlist.id, 'currently_watching');
+      else await api.watchlist.add(d, 'currently_watching');
+      toast(`Watching ${d.title}`); mine.reload('silent');
+    } catch (e) { toast((e as Error).message, 'error'); } finally { setAdding(false); }
+  }
+  async function finishWatching() {
+    if (!mine.data?.watchlist) return;
+    setAdding(true);
+    try { await api.watchlist.markWatched(mine.data.watchlist.id); toast(`${d.title} added to your diary (today)`); mine.reload('silent'); }
+    catch (e) { toast((e as Error).message, 'error'); } finally { setAdding(false); }
+  }
   async function addToWatchlist() {
     setAdding(true);
     try { const r = await api.watchlist.add(d); toast(r.status === 'exists' ? 'Already in your watchlist' : `Added ${d.title}`, r.status === 'exists' ? 'info' : 'success'); mine.reload('silent'); }
@@ -163,20 +170,22 @@ export function TitleScreen({ mediaType }: { mediaType: MediaType }) {
         <T style={{ lineHeight: 22 }}>{d.overview ?? 'No overview available.'}</T>
         {m && (m.watchlist || m.diary.length > 0) ? (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-            {m.watchlist ? <Badge text="✓ In your watchlist" tone="amber" /> : null}
+            {m.watchlist ? <Badge text={m.watchlist.status === 'currently_watching' ? '▶ Watching' : '✓ In your watchlist'} tone="amber" /> : null}
             {m.diary.length ? <Badge text={`Watched ${m.diary.length}×${lastWatchedOn(m.diary) ? ` · last ${formatDate(lastWatchedOn(m.diary))}` : ''}`} tone="success" /> : null}
             {lastRated ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}><Stars value={lastRated.rating} size={12} /><T v="small">{formatRating(lastRated.rating)}</T></View> : null}
           </View>
         ) : null}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           {!m?.watchlist ? <Button small icon="bookmark-outline" title="Watchlist" loading={adding} onPress={addToWatchlist} /> : null}
+          {!isTv && m && m.watchlist?.status !== 'currently_watching' ? <Button small variant="secondary" icon="play-outline" title="Start watching" loading={adding} onPress={startWatching} /> : null}
+          {!isTv && m?.watchlist?.status === 'currently_watching' ? <Button small variant="secondary" icon="checkmark-circle-outline" title="Mark watched" loading={adding} onPress={finishWatching} /> : null}
           <Button small variant="lavender" icon="eye-outline" title={m?.diary.length ? 'Log rewatch' : 'Log as watched'} onPress={() => setLogging(true)} />
           <Button small variant="secondary" icon="globe-outline" title="Wikipedia" loading={wiki} onPress={openWikipedia} />
         </View>
 
-        <WhereToWatch providers={d.providers} />
+        <WhereToWatch providers={d.providers} d={d} />
 
-        {isTv ? <Seasons seasons={d.seasons ?? []} /> : null}
+        {isTv ? <EpisodeTracker d={d} onChanged={() => mine.reload('silent')} /> : null}
 
         {d.cast.length ? <>
           <SectionHeader title="Cast" />

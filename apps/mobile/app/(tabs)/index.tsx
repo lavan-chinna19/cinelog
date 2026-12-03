@@ -9,6 +9,7 @@ import { Grid, MovieSearch, MovieTile, QuickAddSheet, SeriesTag } from '@/compon
 import { useToast } from '@/components/toast';
 import { Avatar, Button, Card, Empty, ErrorText, Poster, PosterGridSkeleton, Screen, SectionHeader, Skeleton, Stars, T } from '@/components/ui';
 import { GuestBanner } from '@/components/guest';
+import { ContinueRow } from '@/components/episodes';
 
 function Stat({ label, value, tint }: { label: string; value: number; tint: string }) {
   return <Card style={{ flex: 1, minWidth: '45%', gap: 4, borderColor: tint + '44' }}><T v="h1" style={{ fontSize: 26 }}>{value}</T><T v="small">{label}</T></Card>;
@@ -22,11 +23,12 @@ export default function Home() {
   const core = useAsync(async () => { const [history, watchlist] = await Promise.all([api.diary.all(), api.watchlist.list()]); return { history, watchlist }; }, []);
   const social = useAsync(async () => { const [activity, recs] = await Promise.all([api.friends.activity(10), api.recommendations.received({ pendingOnly: true, limit: 8 })]); return { activity, recs }; }, []);
   const forYou = useAsync(() => api.suggestions.forYou(12), [], { refetchOnFocus: false });
+  const cont = useAsync(() => api.continueWatching(), []);
   const h = core.data?.history ?? []; const w = core.data?.watchlist ?? [];
   const openMovie = (id: number, type?: MediaType | null) => router.push(titleHref(id, type));
 
   return (
-    <Screen refresh={<RefreshControl tintColor={colors.amber} refreshing={core.refreshing} onRefresh={() => { core.reload('refresh'); social.reload('silent'); forYou.reload('silent'); }} />}>
+    <Screen refresh={<RefreshControl tintColor={colors.amber} refreshing={core.refreshing} onRefresh={() => { cont.reload('silent'); core.reload('refresh'); social.reload('silent'); forYou.reload('silent'); }} />}>
       <View style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' }}>
         <View><T v="accent">Good to see you,</T>{profile ? <T v="h1">{profile.is_guest ? 'Guest' : `@${profile.username}`}</T> : <Skeleton h={30} w={160} />}</View>
         <Button small icon="add" title="Quick Add" onPress={() => setQuick(true)} />
@@ -42,6 +44,11 @@ export default function Home() {
           <Stat label="Recs waiting" value={social.data?.recs.length ?? 0} tint={colors.notify} />
         </>}
       </View>
+
+      {cont.data?.length ? <>
+        <SectionHeader title="Continue watching" action="See all" onAction={() => router.push('/continue')} />
+        {cont.data.slice(0, 3).map((i) => <ContinueRow key={`${i.kind}:${i.movie.tmdb_id}`} item={i} onDone={() => { cont.reload('silent'); core.reload('silent'); }} />)}
+      </> : null}
 
       <SectionHeader title="For You" />
       {forYou.error ? <ErrorText msg={forYou.error} onRetry={() => forYou.reload()} />

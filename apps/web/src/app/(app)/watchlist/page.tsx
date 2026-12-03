@@ -23,6 +23,8 @@ export default function WatchlistPage() {
   const [watching, setWatching] = useState<WatchlistEntry | null>(null);
   const [detail, setDetail] = useState<WatchlistEntry | null>(null);
   const { data, error, loading, reload, setData } = useAsync(() => api.watchlist.list({ sort: 'recent' }), []);
+  // episode progress per series (Caught up / x of y episodes)
+  const progress = useAsync(async () => new Map((await api.episodes.progressFor().catch(() => [])).map((p) => [p.tmdb_id, p])), []);
 
   const items = useMemo(() => {
     let r = filterByMedia(data ?? [], media, (e) => e.movie.media_type ?? e.media_type).filter((e) => filter === 'all' || e.status === filter);
@@ -75,7 +77,12 @@ export default function WatchlistPage() {
             <article key={e.id} className="group flex flex-col rounded-2xl border border-line bg-surface/60 p-2.5 transition hover:border-amber/40 animate-fade-up">
               <button onClick={() => setDetail(e)} className="relative text-left">
                 <Poster path={e.movie.poster_path} title={e.movie.title} />
-                {e.status === 'currently_watching' && <Badge tone="amber" className="absolute left-2 top-2 backdrop-blur">Watching</Badge>}
+                {(() => {
+                  const p = e.movie.media_type === 'tv' ? progress.data?.get(e.movie.tmdb_id) : undefined;
+                  if (p?.state === 'caught_up') return <Badge tone="success" className="absolute left-2 top-2 backdrop-blur">Caught up</Badge>;
+                  if (e.status === 'currently_watching') return <Badge tone="amber" className="absolute left-2 top-2 backdrop-blur">Watching{p && p.aired_total ? ` · ${p.aired_watched}/${p.aired_total}` : ''}</Badge>;
+                  return null;
+                })()}
                 <SeriesBadge mediaType={e.movie.media_type} className="absolute right-2 top-2 backdrop-blur" />
               </button>
               <div className="mt-2.5 flex flex-1 flex-col gap-1.5 px-0.5">

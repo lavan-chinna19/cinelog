@@ -3,7 +3,7 @@ import clsx from 'clsx';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useState, type ReactNode } from 'react';
-import { BarChart3, Bell, BookOpen, Bookmark, Clapperboard, Home, LogOut, MessageCircle, Plus, Settings, User, Users } from 'lucide-react';
+import { BarChart3, Bell, BookOpen, Bookmark, Clapperboard, Home, LogOut, MessageCircle, PlayCircle, Plus, Settings, User, Users } from 'lucide-react';
 import { getApi } from '@/lib/api';
 import { useSession } from './SessionProvider';
 import { Avatar, Button, Modal } from './ui';
@@ -12,6 +12,7 @@ import { GuestBanner } from './Guest';
 
 const NAV = [
   { href: '/home', label: 'Home', icon: Home },
+  { href: '/continue', label: 'Continue Watching', short: 'Continue', icon: PlayCircle },
   { href: '/watchlist', label: 'My Watchlist', short: 'Watchlist', icon: Bookmark },
   { href: '/diary', label: 'Watched Movies', short: 'Diary', icon: BookOpen },
   { href: '/stats', label: 'Statistics', icon: BarChart3 },

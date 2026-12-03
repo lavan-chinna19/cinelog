@@ -4,9 +4,12 @@
  */
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import type {
-  AppNotification, BlogPost, ConversationSummary, DiaryEntry, Friendship, MediaType, Message, Profile, ProfileLite,
-  ProfileSummary, Recommendation, TmdbMovie, WatchlistEntry, WatchlistStatus,
+  AppNotification, BlogPost, ContinueItem, ConversationSummary, DiaryEntry, Friendship, MediaType, Message, Movie, Profile, ProfileLite,
+  ProfileSummary, Recommendation, SeriesProgress, SetEpisodesResult, TmdbMovie, WatchlistEntry, WatchlistStatus,
 } from './types';
+import { airingParams, isEndedStatus, nextEpisode, showAiringFromTmdb, showProgress, sortContinue, watchedSet, type EpisodeRef, type ShowAiring } from './episodes';
+import { todayISO } from './dates';
+import type { WatchLinkMap } from './links';
 import type { TmdbService } from './tmdb';
 import { isValidRating } from './ratings';
 import { interleaveTitles, mergeSuggestions, pickSeeds, type Suggestion } from './suggestions';
@@ -214,6 +217,11 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
       if (!tmdb) throw new ApiError('Movie service is unavailable right now.');
       return tmdb.full(tmdbId, mediaType, 'IN');
     },
+    /** Direct per-platform links (never throws; empty map when unavailable). */
+    async watchLinks(d: Pick<TmdbMovie, 'tmdb_id' | 'media_type' | 'title' | 'release_date'>): Promise<WatchLinkMap> {
+      if (!tmdb) return { source: 'none', byProvider: {}, byName: {} };
+      return tmdb.watchLinks(d.tmdb_id, d.media_type ?? 'movie', d.title, d.release_date ? d.release_date.slice(0, 4) : null);
+    },
     /** The signed-in user's relationship to a title: watchlist entry + diary entries. */
     async myStatus(tmdbId: number, mediaType: MediaType = 'movie'): Promise<{ watchlist: { id: string; status: WatchlistStatus } | null; diary: { id: string; watched_on: string | null; rating: number | null }[] }> {
       const me = await uid();
@@ -231,7 +239,7 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
   };
 
   // ───────────────────────── Watchlist ─────────────────────────
-  const WL_SELECT = `id, user_id, movie_id, media_type, status, recommended_by, recommendation_id, created_at,
+  const WL_SELECT = `id, user_id, movie_id, media_type, status, recommended_by, recommendation_id, created_at, updated_at,
     movie:movies(${MOVIE}), recommender:profiles!watchlist_recommended_by_fkey(${LITE})`;
 
   const watchlist = {
@@ -281,6 +289,111 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
       })) as string;
     },
   };
+
+  // ───────────────────────── Episodes & Continue Watching ─────────────────────────
+  // Writes go through the set_episode_progress RPC (atomic: marks episodes, then puts the series on the
+  // watchlist / logs it to the diary once when an ended show is finished). Reads follow the diary's privacy rule.
+  const SP_SELECT = `user_id, tmdb_id, movie_id, watched_count, aired_watched, aired_total, last_aired_season, last_aired_episode,
+    show_status, state, last_season, last_episode, completed_history_id, last_activity_at, movie:movies(${MOVIE})`;
+
+  async function episodeRows(userId: string, tmdbIds: number[]) {
+    const out: { tmdb_id: number; season_number: number; episode_number: number }[] = [];
+    if (!tmdbIds.length) return out;
+    for (let from = 0; ; from += 1000) {
+      const rows = unwrap(await supabase.from('episode_progress').select('tmdb_id, season_number, episode_number')
+        .eq('user_id', userId).in('tmdb_id', tmdbIds).order('id').range(from, from + 999)) as any[];
+      out.push(...rows);
+      if (rows.length < 1000) return out;
+    }
+  }
+
+  const episodes = {
+    /** Watched episode keys ('season:episode') for one show. */
+    async watched(tmdbId: number, userId?: string): Promise<Set<string>> {
+      return watchedSet(await episodeRows(userId ?? (await uid()), [tmdbId]));
+    },
+    async progress(tmdbId: number, userId?: string): Promise<SeriesProgress | null> {
+      const id = userId ?? (await uid());
+      return unwrap(await supabase.from('series_progress').select(SP_SELECT).eq('user_id', id).eq('tmdb_id', tmdbId).maybeSingle()) as unknown as SeriesProgress | null;
+    },
+    /** Every show a user tracks (RLS: same visibility as their diary). */
+    async progressFor(userId?: string): Promise<SeriesProgress[]> {
+      const id = userId ?? (await uid());
+      return unwrap(await supabase.from('series_progress').select(SP_SELECT).eq('user_id', id)
+        .order('last_activity_at', { ascending: false }).limit(500)) as unknown as SeriesProgress[];
+    },
+    /**
+     * Mark (watched=true) or unmark episodes of a series. `airing` comes from TMDB (seasons, last aired, status);
+     * `today` is the user's local date, used if this completes an ended show.
+     */
+    async set(title: TmdbMovie, eps: EpisodeRef[], watched: boolean, airing: ShowAiring, today = todayISO()): Promise<SetEpisodesResult> {
+      const movieId = await movies.ensure({ ...title, media_type: 'tv' });
+      return unwrap(await supabase.rpc('set_episode_progress', {
+        p_movie_id: movieId, p_episodes: eps.map((e) => ({ s: e.season, e: e.episode })), p_watched: watched,
+        ...airingParams(airing), p_completed_on: today,
+      })) as SetEpisodesResult;
+    },
+    /** Re-check a tracked show with fresh TMDB numbers (new episodes aired, or it ended). No-op if untracked. */
+    async sync(movieId: string, airing: ShowAiring, today = todayISO()): Promise<SetEpisodesResult> {
+      return unwrap(await supabase.rpc('set_episode_progress', {
+        p_movie_id: movieId, p_episodes: [], p_watched: false, ...airingParams(airing), p_completed_on: today,
+      })) as SetEpisodesResult;
+    },
+  };
+
+  /**
+   * "Continue Watching": series in progress (next episode from TMDB's aired episodes) and movies marked
+   * "Watching" (watchlist status currently_watching). Most recent activity first; caught-up series last.
+   */
+  async function continueWatching(): Promise<ContinueItem[]> {
+    const me = await uid();
+    const [wl, sp] = await Promise.all([
+      watchlist.list({ status: 'currently_watching' }),
+      unwrap(await supabase.from('series_progress').select(SP_SELECT).eq('user_id', me).in('state', ['watching', 'caught_up'])
+        .order('last_activity_at', { ascending: false }).limit(200)) as unknown as SeriesProgress[],
+    ]);
+    const items: ContinueItem[] = [];
+    for (const e of wl) {
+      if ((e.movie.media_type ?? 'movie') === 'movie') items.push({ kind: 'movie', movie: e.movie, watchlist_id: e.id, activity: e.updated_at ?? e.created_at });
+    }
+    const wlByMovie = new Map(wl.map((e) => [e.movie_id, e]));
+    const series = new Map<number, { movie: Movie; activity: string; watchlist_id: string | null; progress: SeriesProgress | null }>();
+    for (const p of sp) {
+      if (!p.movie) continue;
+      series.set(p.tmdb_id, { movie: p.movie, activity: p.last_activity_at, watchlist_id: wlByMovie.get(p.movie_id)?.id ?? null, progress: p });
+    }
+    for (const e of wl) {
+      if (e.movie.media_type === 'tv' && !series.has(e.movie.tmdb_id)) series.set(e.movie.tmdb_id, { movie: e.movie, activity: e.updated_at ?? e.created_at, watchlist_id: e.id, progress: null });
+    }
+    const ids = [...series.keys()];
+    const [rows, airings] = await Promise.all([
+      episodeRows(me, ids),
+      Promise.allSettled(ids.map(async (id) => [id, showAiringFromTmdb(await tmdb!.get(`/tv/${id}`))] as const)),
+    ]);
+    const byShow = new Map<number, typeof rows>();
+    for (const r of rows) { const xs = byShow.get(r.tmdb_id) ?? []; xs.push(r); byShow.set(r.tmdb_id, xs); }
+    const airingOf = new Map<number, ShowAiring>();
+    for (const a of airings) if (a.status === 'fulfilled') airingOf.set(a.value[0], a.value[1]);
+    for (const [id, s] of series) {
+      const w = watchedSet(byShow.get(id) ?? []);
+      const a = airingOf.get(id);
+      if (a) {
+        const pr = showProgress(a, w);
+        // Finished a show that has since ended → let the RPC log it once and take it off the list.
+        if (pr.caughtUp && isEndedStatus(a.status) && s.progress) {
+          try { const r = await episodes.sync(s.progress.movie_id, a); if (r.state === 'completed') continue; } catch { /* show it anyway */ }
+        }
+        items.push({ kind: 'tv', movie: s.movie, watchlist_id: s.watchlist_id, activity: s.activity, next: nextEpisode(a, w),
+          watched: pr.watched, aired: pr.aired, caughtUp: pr.caughtUp, status: a.status });
+      } else {
+        // TMDB unavailable: fall back to the stored counts
+        const p = s.progress;
+        items.push({ kind: 'tv', movie: s.movie, watchlist_id: s.watchlist_id, activity: s.activity, next: null,
+          watched: p?.aired_watched ?? 0, aired: p?.aired_total ?? undefined, caughtUp: p?.state === 'caught_up', status: p?.show_status ?? null });
+      }
+    }
+    return sortContinue(items);
+  }
 
   // ───────────────────────── Diary (watch_history) ─────────────────────────
   const DIARY_SELECT = `id, user_id, movie_id, tmdb_id, media_type, title, poster_path, watched_on, rating, note, recommended_by, created_at,
@@ -542,7 +655,7 @@ export function createCineLogApi(supabase: SupabaseClient, tmdb?: TmdbService) {
     },
   };
 
-  return { supabase, tmdb, auth, profiles, movies, titles, watchlist, diary, friends, recommendations, blogs, suggestions, messages, notifications, presence, uid };
+  return { supabase, tmdb, auth, profiles, movies, titles, watchlist, episodes, continueWatching, diary, friends, recommendations, blogs, suggestions, messages, notifications, presence, uid };
 }
 
 export type CineLogApi = ReturnType<typeof createCineLogApi>;

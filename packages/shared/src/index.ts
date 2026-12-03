@@ -9,3 +9,4 @@ export * from './ratings';
 export * from './suggestions';
 export * from './links';
 export * from './media';
+export * from './episodes';

@@ -58,3 +58,59 @@ export function rentOrBuy(p: WatchProviders): (WatchProvider & { kinds: ('rent' 
   }
   return [...map.values()];
 }
+
+// ───────────────────────── Direct streaming links ─────────────────────────
+/**
+ * Deep links per provider for one title, looked up server-side (JustWatch offers' standardWebURL,
+ * matched by TMDB id). Keys: TMDB/JustWatch provider id (they share ids) and a normalised name.
+ */
+export interface WatchLinkMap {
+  source: 'justwatch' | 'none';
+  byProvider: Record<string, string>;
+  byName: Record<string, string>;
+}
+export type ProviderLinkKind = 'direct' | 'search' | 'tmdb';
+export interface ProviderLink { url: string; kind: ProviderLinkKind }
+
+/** "Amazon Prime Video with Ads" → "amazonprimevideo"; "JioHotstar" → "jiohotstar". */
+export function normProviderName(name: string): string {
+  return name.toLowerCase().replace(/with ads|standard with ads|basic with ads/g, '').replace(/[^a-z0-9]/g, '')
+    .replace(/(amazonchannel|applechannel|appletvchannel)$/g, '');
+}
+
+/** Platform search pages (the title pre-filled), used when there is no direct link. Matched by name. */
+const SEARCH: { re: RegExp; url: (q: string) => string }[] = [
+  { re: /netflix/, url: (q) => `https://www.netflix.com/search?q=${q}` },
+  { re: /amazon|primevideo/, url: (q) => `https://www.primevideo.com/search?phrase=${q}` },
+  { re: /jiohotstar|hotstar|disney|jiocinema/, url: (q) => `https://www.hotstar.com/in/explore?search_query=${q}` },
+  { re: /sonyliv/, url: (q) => `https://www.sonyliv.com/search?searchTerm=${q}` },
+  { re: /zee5/, url: (q) => `https://www.zee5.com/search?q=${q}` },
+  { re: /appletv|itunes|apple/, url: (q) => `https://tv.apple.com/in/search?term=${q}` },
+  { re: /youtube/, url: (q) => `https://www.youtube.com/results?search_query=${q}` },
+  { re: /googleplay/, url: (q) => `https://play.google.com/store/search?q=${q}&c=movies` },
+  { re: /mxplayer/, url: (q) => `https://www.mxplayer.in/search?q=${q}` },
+  { re: /^aha/, url: (q) => `https://www.aha.video/search?q=${q}` },
+  { re: /sunnxt/, url: (q) => `https://www.sunnxt.com/search?q=${q}` },
+  { re: /crunchyroll/, url: (q) => `https://www.crunchyroll.com/search?q=${q}` },
+  { re: /mubi/, url: (q) => `https://mubi.com/en/in/search/films?query=${q}` },
+  { re: /hoichoi/, url: (q) => `https://www.hoichoi.tv/search?q=${q}` },
+];
+
+/** The platform's own search URL for a title, or null when we don't know the platform. */
+export function providerSearchUrl(providerName: string, title: string): string | null {
+  const n = normProviderName(providerName);
+  const hit = SEARCH.find((s) => s.re.test(n));
+  return hit ? hit.url(encodeURIComponent(title.trim())) : null;
+}
+
+/**
+ * Where a provider logo should go: the title's own page on the platform (direct), else the platform's
+ * search for the title, else the TMDB/JustWatch page for the title. null only when none exists.
+ */
+export function resolveProviderLink(p: WatchProvider, title: string, links: WatchLinkMap | null | undefined, tmdbLink: string | null | undefined): ProviderLink | null {
+  const direct = links?.byProvider[String(p.provider_id)] ?? links?.byName[normProviderName(p.provider_name)];
+  if (direct) return { url: direct, kind: 'direct' };
+  const search = providerSearchUrl(p.provider_name, title);
+  if (search) return { url: search, kind: 'search' };
+  return tmdbLink ? { url: tmdbLink, kind: 'tmdb' } : null;
+}

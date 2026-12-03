@@ -3,12 +3,13 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { Check, Globe, Lock, MessageCircle, Pencil, PenLine, UserCheck, UserMinus, UserPlus, Users } from 'lucide-react';
-import { formatDate, type Profile } from '@cinelog/shared';
+import { episodeLabel, formatDate, type Profile, type SeriesProgress } from '@cinelog/shared';
 import { getApi } from '@/lib/api';
 import { useAsync } from '@/lib/useAsync';
 import { MovieCard, PosterGrid, movieHref } from './movies/MovieCard';
+import { ProgressBar } from './movies/EpisodeTracker';
 import { BlogPostCard } from './blog/BlogPosts';
-import { Avatar, Badge, Button, EmptyState, PosterGridSkeleton, Skeleton, useToast } from './ui';
+import { Avatar, Badge, Button, EmptyState, PosterGridSkeleton, Skeleton, Tabs, useToast } from './ui';
 
 const PRIVACY = { public: { icon: Globe, label: 'Public' }, friends: { icon: Users, label: 'Friends only' }, private: { icon: Lock, label: 'Private' } };
 
@@ -18,6 +19,13 @@ export function ProfileView({ profile, isMe }: { profile: Profile; isMe: boolean
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const summary = useAsync(() => api.profiles.summary(profile.id), [profile.id]);
+  const [tab, setTab] = useState<'diary' | 'watchlist'>('diary');
+  // Watchlist + episode progress use the same visibility rule as the diary (RLS: can_view_activity).
+  const wl = useAsync(async () => {
+    if (tab !== 'watchlist' || !(summary.data?.can_view_activity || isMe)) return null;
+    const [items, progress] = await Promise.all([api.watchlist.list({ userId: profile.id }), api.episodes.progressFor(profile.id).catch(() => [] as SeriesProgress[])]);
+    return { items, progress: new Map(progress.map((p) => [p.tmdb_id, p])) };
+  }, [profile.id, tab, summary.data?.can_view_activity]);
   const recent = useAsync(async () => (summary.data?.can_view_activity || isMe ? (await api.diary.page({ userId: profile.id, pageSize: 12 })).items : []), [profile.id, summary.data?.can_view_activity]);
   // RLS returns only the posts this viewer may read (author's privacy: public / friends / private).
   const posts = useAsync(() => api.blogs.byAuthor(profile.id), [profile.id, summary.data?.friendship?.status]);
@@ -64,11 +72,29 @@ export function ProfileView({ profile, isMe }: { profile: Profile; isMe: boolean
       </section>
 
       <section>
-        <h2 className="mb-4 font-heading text-lg font-semibold">{isMe ? 'Recently watched' : 'Movie diary'}</h2>
-        {summary.loading || recent.loading ? <PosterGridSkeleton count={6} />
-          : !s?.can_view_activity && !isMe ? <EmptyState icon={<Lock className="h-7 w-7" />} title="This diary is private" body={profile.privacy === 'friends' ? 'Become friends to see what they watch.' : 'Only they can see their movies.'} />
-          : !recent.data?.length ? <EmptyState title="No movies logged yet" />
-          : <PosterGrid>{recent.data.map((e) => <MovieCard key={e.id} title={e.title} poster={e.poster_path} date={formatDate(e.watched_on)} rating={e.rating} href={movieHref(e.tmdb_id, e.media_type)} mediaType={e.media_type} />)}</PosterGrid>}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h2 className="font-heading text-lg font-semibold">{tab === 'watchlist' ? 'Watchlist' : isMe ? 'Recently watched' : 'Diary'}</h2>
+          <Tabs<'diary' | 'watchlist'> value={tab} onChange={setTab} tabs={[{ id: 'diary', label: 'Diary' }, { id: 'watchlist', label: 'Watchlist' }]} />
+        </div>
+        {summary.loading || (tab === 'diary' ? recent.loading : wl.loading) ? <PosterGridSkeleton count={6} />
+          : !s?.can_view_activity && !isMe ? <EmptyState icon={<Lock className="h-7 w-7" />} title={tab === 'watchlist' ? 'This watchlist is private' : 'This diary is private'} body={profile.privacy === 'friends' ? 'Become friends to see what they watch.' : 'Only they can see their movies.'} />
+          : tab === 'diary'
+            ? (!recent.data?.length ? <EmptyState title="No movies logged yet" />
+              : <PosterGrid>{recent.data.map((e) => <MovieCard key={e.id} title={e.title} poster={e.poster_path} date={formatDate(e.watched_on)} rating={e.rating} href={movieHref(e.tmdb_id, e.media_type)} mediaType={e.media_type} />)}</PosterGrid>)
+            : wl.error ? <p className="text-sm text-notify">{wl.error}</p>
+            : !wl.data?.items.length ? <EmptyState title="Nothing on the watchlist yet" />
+            : <PosterGrid>{wl.data.items.map((e) => {
+                const isTv = e.movie.media_type === 'tv';
+                const p = isTv ? wl.data!.progress.get(e.movie.tmdb_id) : undefined;
+                const footer = isTv && p && p.watched_count > 0
+                  ? <div className="space-y-1 pt-1">
+                      <ProgressBar value={p.aired_watched} max={p.aired_total ?? 0} />
+                      <p className="text-[11px] text-ink-muted">{p.state === 'caught_up' ? 'Caught up' : p.aired_total ? `${p.aired_watched}/${p.aired_total} episodes` : `${p.watched_count} episodes`}{p.last_season != null && p.last_episode != null && p.state !== 'caught_up' ? ` · last ${episodeLabel(p.last_season, p.last_episode)}` : ''}</p>
+                    </div>
+                  : <p className="text-[11px] text-ink-muted">{isTv ? 'Series' : 'Movie'}{e.status === 'currently_watching' ? ' · Watching' : ''}</p>;
+                return <MovieCard key={e.id} title={e.movie.title} poster={e.movie.poster_path} date={e.movie.release_date} href={movieHref(e.movie.tmdb_id, e.movie.media_type)} mediaType={e.movie.media_type}
+                  badge={e.status === 'currently_watching' ? <Badge tone="amber" className="backdrop-blur">Watching</Badge> : undefined} footer={footer} />;
+              })}</PosterGrid>}
       </section>
 
       <section>

@@ -4,7 +4,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { MediaType, MovieDetails, SearchKind, SeasonSummary, TmdbMovie } from './types';
-import { parseWatchProviders } from './links';
+import { parseWatchProviders, type WatchLinkMap } from './links';
 
 export const TMDB_IMG = 'https://image.tmdb.org/t/p';
 export type PosterSize = 'w92' | 'w154' | 'w185' | 'w342' | 'w500' | 'w780' | 'original';
@@ -87,6 +87,9 @@ export function normaliseDetails(r: any, mediaType: MediaType = 'movie', region 
     d.creators = (r.created_by ?? []).map((c: any) => c.name).filter(Boolean);
     d.networks = (r.networks ?? []).map((n: any) => n.name).filter(Boolean);
     d.last_air_date = r.last_air_date || null;
+    const le = r.last_episode_to_air;
+    d.last_episode_to_air = le && Number.isInteger(le.season_number) && Number.isInteger(le.episode_number)
+      ? { season_number: le.season_number, episode_number: le.episode_number, air_date: le.air_date || null } : null;
     d.seasons = (r.seasons ?? []).map((x: any): SeasonSummary => ({
       season_number: x.season_number, name: x.name || `Season ${x.season_number}`, air_date: x.air_date || null,
       episode_count: intOrNull(x.episode_count) ?? 0, poster_path: x.poster_path ?? null,
@@ -171,6 +174,17 @@ export function createTmdbService(supabase: SupabaseClient, opts: { endpoint?: s
     async watchProviders(tmdbId: number, mediaType: MediaType = 'movie', region = 'IN') {
       const data = await call<any>({ action: 'get', path: `/${mediaType}/${tmdbId}/watch/providers` });
       return parseWatchProviders(data.results, region);
+    },
+    /**
+     * Direct links to the title on each streaming platform (region IN), looked up server-side.
+     * Never throws: an older proxy or a failed lookup → { source: 'none' } and callers fall back to search links.
+     */
+    async watchLinks(tmdbId: number, mediaType: MediaType, title: string, year?: string | number | null): Promise<WatchLinkMap> {
+      try {
+        const data = await call<WatchLinkMap>({ action: 'watch_links', id: tmdbId, media_type: mediaType, title, year: year ?? null, region: 'IN' });
+        if (data && typeof data === 'object' && data.byProvider && data.byName) return data;
+      } catch { /* fall through */ }
+      return { source: 'none', byProvider: {}, byName: {} };
     },
     async recommendations(tmdbId: number, mediaType: MediaType = 'movie'): Promise<TmdbMovie[]> {
       const data = await call<any>({ action: 'get', path: `/${mediaType}/${tmdbId}/recommendations` });

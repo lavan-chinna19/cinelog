@@ -9,6 +9,7 @@ import { useSession } from '@/components/SessionProvider';
 import { MovieCard, PosterGrid, SeriesBadge, movieHref } from '@/components/movies/MovieCard';
 import { MovieSearch } from '@/components/movies/MovieSearch';
 import { QuickAddModal } from '@/components/movies/QuickAddModal';
+import { ContinueGrid } from '@/components/movies/ContinueWatching';
 import { Avatar, Badge, Button, EmptyState, ErrorState, ListSkeleton, Poster, PosterGridSkeleton, Skeleton, StarRating, useToast } from '@/components/ui';
 
 function Stat({ icon: Icon, label, value, tone }: { icon: any; label: string; value: number | string; tone: string }) {
@@ -47,6 +48,7 @@ export default function HomePage() {
   }, []);
 
   const forYou = useAsync(() => api.suggestions.forYou(12), []);
+  const cont = useAsync(() => api.continueWatching(), []);
 
   const h = core.data?.history ?? [];
   const w = core.data?.watchlist ?? [];
@@ -74,6 +76,12 @@ export default function HomePage() {
           <Stat icon={Users} label="Recommendations waiting" value={social.data?.recs.length ?? 0} tone="bg-notify/30" />
         </>}
       </div>
+
+      {!!cont.data?.length && (
+        <Section title="Continue watching" href="/continue">
+          <ContinueGrid items={cont.data.slice(0, 3)} onDone={() => { cont.reload(true); core.reload(true); }} />
+        </Section>
+      )}
 
       <Section title="For You">
         {forYou.error ? <ErrorState message={forYou.error} onRetry={() => forYou.reload()} />

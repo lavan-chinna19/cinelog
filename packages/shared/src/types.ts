@@ -45,6 +45,8 @@ export interface WatchlistEntry {
   recommended_by: string | null;
   recommendation_id: string | null;
   created_at: string;
+  /** Last status change (used to sort "Continue Watching"). */
+  updated_at?: string;
   movie: Movie;
   recommender?: ProfileLite | null;
 }
@@ -196,6 +198,8 @@ export interface MovieDetails extends TmdbMovie {
   networks?: string[];
   seasons?: SeasonSummary[];
   last_air_date?: string | null;
+  /** Series only: the most recent aired episode (TMDB last_episode_to_air). */
+  last_episode_to_air?: { season_number: number; episode_number: number; air_date: string | null } | null;
   imdb_id: string | null;
   wikidata_id: string | null;
   providers: WatchProviders | null;
@@ -214,4 +218,51 @@ export interface BlogPost {
   created_at: string;
   updated_at: string;
   author?: ProfileLite | null;
+}
+
+/** Per (user, show) episode progress, maintained by the set_episode_progress RPC. */
+export type SeriesState = 'not_started' | 'watching' | 'caught_up' | 'completed';
+export interface SeriesProgress {
+  user_id: string;
+  tmdb_id: number;
+  movie_id: string;
+  watched_count: number;
+  aired_watched: number;
+  aired_total: number | null;
+  last_aired_season: number | null;
+  last_aired_episode: number | null;
+  show_status: string | null;
+  state: SeriesState;
+  last_season: number | null;
+  last_episode: number | null;
+  completed_history_id: string | null;
+  last_activity_at: string;
+  movie?: Movie | null;
+}
+
+export interface SetEpisodesResult {
+  state: SeriesState;
+  watched_count: number;
+  aired_watched: number;
+  aired_total: number | null;
+  /** true when this call created the series' diary entry. */
+  logged: boolean;
+  diary_id: string | null;
+  watchlist_id?: string | null;
+}
+
+/** One row of "Continue Watching". */
+export interface ContinueItem {
+  kind: 'movie' | 'tv';
+  movie: Movie;
+  /** Watchlist row, when the title is on the watchlist (movies always; series usually). */
+  watchlist_id: string | null;
+  /** ISO timestamp of the latest activity (episode marked / status changed). */
+  activity: string;
+  /** Series: next episode to watch (null when caught up or unknown). */
+  next?: { season: number; episode: number } | null;
+  watched?: number;
+  aired?: number;
+  caughtUp?: boolean;
+  status?: string | null;
 }

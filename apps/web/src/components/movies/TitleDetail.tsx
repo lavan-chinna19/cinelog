@@ -2,10 +2,10 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { ArrowLeft, BookmarkPlus, Check, Clock, ExternalLink, Eye, Film, Layers, PenLine, Star, Tv } from 'lucide-react';
+import { ArrowLeft, BookmarkPlus, Check, CheckCircle2, Clock, ExternalLink, Eye, Film, Layers, PenLine, Play, Star, Tv } from 'lucide-react';
 import {
-  backdropUrl, formatDate, lastWatchedOn, formatRating, formatTmdbScore, posterUrl, releaseYear, rentOrBuy, resolveWikipediaUrl, seasonsLabel, seriesStatusLabel,
-  type BlogPost, type MediaType, type MovieDetails, type SeasonSummary, type WatchProvider, type WatchProviders,
+  backdropUrl, formatDate, lastWatchedOn, formatRating, formatTmdbScore, posterUrl, releaseYear, rentOrBuy, resolveProviderLink, resolveWikipediaUrl, seasonsLabel, seriesStatusLabel,
+  type BlogPost, type MediaType, type MovieDetails, type ProviderLink, type WatchLinkMap, type WatchProvider, type WatchProviders,
 } from '@cinelog/shared';
 import { getApi } from '@/lib/api';
 import { useAsync } from '@/lib/useAsync';
@@ -13,33 +13,50 @@ import { useSession } from '@/components/SessionProvider';
 import { BlogEditorModal, BlogPostCard } from '@/components/blog/BlogPosts';
 import { Avatar, Badge, Button, EmptyState, ErrorState, Poster, Skeleton, StarRating, useToast } from '@/components/ui';
 import { WatchedFormModal } from './WatchedForm';
+import { EpisodeTracker } from './EpisodeTracker';
 
-function ProviderLogo({ p, sub }: { p: WatchProvider; sub?: string }) {
+function ProviderLogo({ p, sub, link }: { p: WatchProvider; sub?: string; link?: ProviderLink | null }) {
   const src = posterUrl(p.logo_path, 'w92');
-  return (
-    <div className="flex w-16 flex-col items-center gap-1 text-center" title={p.provider_name}>
-      {src ? <Image src={src} alt={p.provider_name} width={48} height={48} className="h-12 w-12 rounded-xl ring-1 ring-line" />
-        : <div className="grid h-12 w-12 place-items-center rounded-xl bg-surface-raised text-xs ring-1 ring-line">{p.provider_name.slice(0, 2)}</div>}
-      <span className="line-clamp-2 text-[10px] leading-tight text-ink-muted">{p.provider_name}</span>
-      {sub && <span className="text-[10px] text-lavender">{sub}</span>}
-    </div>
-  );
+  const hint = link ? (link.kind === 'direct' ? `Open ${p.provider_name}` : link.kind === 'search' ? `Search ${p.provider_name}` : 'See offers') : p.provider_name;
+  const inner = <>
+    {src ? <Image src={src} alt={p.provider_name} width={48} height={48} className="h-12 w-12 rounded-xl ring-1 ring-line transition group-hover:ring-amber" />
+      : <div className="grid h-12 w-12 place-items-center rounded-xl bg-surface-raised text-xs ring-1 ring-line">{p.provider_name.slice(0, 2)}</div>}
+    <span className="line-clamp-2 text-[10px] leading-tight text-ink-muted group-hover:text-ink">{p.provider_name}</span>
+    {sub && <span className="text-[10px] text-lavender">{sub}</span>}
+  </>;
+  const cls = 'group flex w-16 flex-col items-center gap-1 text-center';
+  return link
+    ? <a href={link.url} target="_blank" rel="noopener noreferrer" className={cls} title={hint} data-link-kind={link.kind}>{inner}</a>
+    : <div className={cls} title={p.provider_name}>{inner}</div>;
 }
 
-/** "Where to watch" for India. Renders nothing when TMDB has no IN data. */
-export function WhereToWatch({ providers }: { providers: WatchProviders | null }) {
+/**
+ * "Where to watch" for India. Each logo opens the title itself on that platform when a direct link is
+ * known (looked up server-side), else the platform's search for the title, else the TMDB offers page.
+ * Renders nothing when TMDB has no IN data.
+ */
+export function WhereToWatch({ providers, d }: { providers: WatchProviders | null; d: Pick<MovieDetails, 'tmdb_id' | 'media_type' | 'title' | 'release_date'> }) {
+  const [links, setLinks] = useState<WatchLinkMap | null>(null);
+  useEffect(() => {
+    if (!providers) return;
+    let alive = true;
+    getApi().titles.watchLinks(d).then((l) => { if (alive) setLinks(l); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [d.tmdb_id, d.media_type, !!providers]);
   if (!providers) return null;
   const rb = rentOrBuy(providers);
+  const link = (p: WatchProvider) => resolveProviderLink(p, d.title, links, providers.link);
   return (
     <section className="space-y-4 rounded-3xl border border-line bg-surface/60 p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="font-heading text-lg font-semibold">Where to watch <span className="text-sm font-normal text-ink-muted">· India</span></h2>
         {providers.link && <a href={providers.link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-lavender hover:underline">All offers <ExternalLink className="h-3 w-3" /></a>}
       </div>
-      {providers.stream.length > 0 && <div><p className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-muted">Stream</p><div className="flex flex-wrap gap-3">{providers.stream.map((p) => <ProviderLogo key={p.provider_id} p={p} />)}</div></div>}
-      {providers.free.length > 0 && <div><p className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-muted">Free</p><div className="flex flex-wrap gap-3">{providers.free.map((p) => <ProviderLogo key={p.provider_id} p={p} />)}</div></div>}
-      {rb.length > 0 && <div><p className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-muted">Rent or buy</p><div className="flex flex-wrap gap-3">{rb.map((p) => <ProviderLogo key={p.provider_id} p={p} sub={p.kinds.join(' · ')} />)}</div></div>}
-      <p className="text-[11px] text-ink-muted">Availability from <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer" className="underline">TMDB</a>, powered by <a href="https://www.justwatch.com" target="_blank" rel="noopener noreferrer" className="underline">JustWatch</a>.</p>
+      {providers.stream.length > 0 && <div><p className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-muted">Stream</p><div className="flex flex-wrap gap-3">{providers.stream.map((p) => <ProviderLogo key={p.provider_id} p={p} link={link(p)} />)}</div></div>}
+      {providers.free.length > 0 && <div><p className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-muted">Free</p><div className="flex flex-wrap gap-3">{providers.free.map((p) => <ProviderLogo key={p.provider_id} p={p} link={link(p)} />)}</div></div>}
+      {rb.length > 0 && <div><p className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-muted">Rent or buy</p><div className="flex flex-wrap gap-3">{rb.map((p) => <ProviderLogo key={p.provider_id} p={p} sub={p.kinds.join(' · ')} link={link(p)} />)}</div></div>}
+      <p className="text-[11px] text-ink-muted">Tap a logo to open it there. Availability from <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer" className="underline">TMDB</a>, powered by <a href="https://www.justwatch.com" target="_blank" rel="noopener noreferrer" className="underline">JustWatch</a>.</p>
     </section>
   );
 }
@@ -95,27 +112,6 @@ function BlogSection({ d }: { d: MovieDetails }) {
   );
 }
 
-/** Season list for a series: name, year, episode count. */
-function Seasons({ seasons }: { seasons: SeasonSummary[] }) {
-  if (!seasons.length) return null;
-  return (
-    <section className="space-y-3">
-      <h2 className="font-heading text-lg font-semibold">Seasons <span className="text-sm font-normal text-ink-muted">· {seasons.filter((x) => x.season_number > 0).length}</span></h2>
-      <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {seasons.map((x) => (
-          <li key={x.season_number} className="flex items-center gap-3 rounded-2xl border border-line bg-surface/60 p-2.5">
-            <Poster path={x.poster_path} title={x.name} size="w92" className="w-10 shrink-0" />
-            <div className="min-w-0">
-              <p className="truncate text-sm font-medium">{x.name}</p>
-              <p className="text-xs text-ink-muted">{[x.air_date ? releaseYear(x.air_date) : null, `${x.episode_count} episode${x.episode_count === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</p>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
 export function TitleDetail({ tmdbId, mediaType = 'movie' }: { tmdbId: number; mediaType?: MediaType }) {
   const api = getApi();
   const toast = useToast();
@@ -137,6 +133,20 @@ export function TitleDetail({ tmdbId, mediaType = 'movie' }: { tmdbId: number; m
   const status = seriesStatusLabel(d.status);
   const counts = seasonsLabel(d.number_of_seasons, d.number_of_episodes);
 
+  async function startWatching() {
+    setAdding(true);
+    try {
+      if (mine.data?.watchlist) await api.watchlist.setStatus(mine.data.watchlist.id, 'currently_watching');
+      else await api.watchlist.add(d, 'currently_watching');
+      toast(`Watching ${d.title} — it's in Continue Watching`); mine.reload(true);
+    } catch (e) { toast((e as Error).message, 'error'); } finally { setAdding(false); }
+  }
+  async function finishWatching() {
+    if (!mine.data?.watchlist) return;
+    setAdding(true);
+    try { await api.watchlist.markWatched(mine.data.watchlist.id); toast(`${d.title} added to your diary (today)`); mine.reload(true); }
+    catch (e) { toast((e as Error).message, 'error'); } finally { setAdding(false); }
+  }
   async function addToWatchlist() {
     setAdding(true);
     try {
@@ -176,13 +186,15 @@ export function TitleDetail({ tmdbId, mediaType = 'movie' }: { tmdbId: number; m
             <p className="max-w-3xl text-sm leading-relaxed">{d.overview ?? 'No overview available.'}</p>
             {mine.data && (mine.data.watchlist || mine.data.diary.length > 0) && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                {mine.data.watchlist && <Badge tone="amber"><Check className="h-3 w-3" /> In your watchlist</Badge>}
+                {mine.data.watchlist && <Badge tone="amber"><Check className="h-3 w-3" /> {mine.data.watchlist.status === 'currently_watching' ? 'Watching' : 'In your watchlist'}</Badge>}
                 {mine.data.diary.length > 0 && <Badge tone="success"><Eye className="h-3 w-3" /> Watched {mine.data.diary.length}×{lastWatched ? <> · last {formatDate(lastWatched)}</> : null}</Badge>}
                 {lastRated && <span className="inline-flex items-center gap-1 text-ink-muted">Your rating <StarRating value={lastRated.rating} size={13} /> {formatRating(lastRated.rating)}</span>}
               </div>
             )}
             <div className="flex flex-wrap gap-2 pt-1">
               {!mine.data?.watchlist && <Button onClick={addToWatchlist} loading={adding}><BookmarkPlus className="h-4 w-4" /> Watchlist</Button>}
+              {!isTv && mine.data && mine.data.watchlist?.status !== 'currently_watching' && <Button variant="secondary" onClick={startWatching} loading={adding}><Play className="h-4 w-4" /> Start watching</Button>}
+              {!isTv && mine.data?.watchlist?.status === 'currently_watching' && <Button variant="secondary" onClick={finishWatching} loading={adding} title="Moves it to your diary dated today"><CheckCircle2 className="h-4 w-4" /> Mark watched</Button>}
               <Button variant="lavender" onClick={() => setLogging(true)}><Eye className="h-4 w-4" /> {mine.data?.diary.length ? 'Log rewatch' : 'Log as watched'}</Button>
               <WikipediaButton d={d} />
             </div>
@@ -190,9 +202,9 @@ export function TitleDetail({ tmdbId, mediaType = 'movie' }: { tmdbId: number; m
         </div>
       </section>
 
-      <WhereToWatch providers={d.providers} />
+      <WhereToWatch providers={d.providers} d={d} />
 
-      {isTv && <Seasons seasons={d.seasons ?? []} />}
+      {isTv && <EpisodeTracker d={d} onChanged={() => mine.reload(true)} />}
 
       {d.cast.length > 0 && (
         <section className="space-y-3">

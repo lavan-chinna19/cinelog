@@ -320,6 +320,107 @@ if (migFiles.some((f) => f.includes('20261205000000'))) {
   await as(A, 'delete from watch_history where id = any($1)', [[hNull, lNull, lOmit, lPast]]);
 }
 
+// ── Phase 3: episode tracking, Continue Watching, friends' watchlists (20261206000000_phase3) ──
+if (migFiles.some((f) => f.includes('20261206000000'))) {
+  // clean slate for the social part: A and B friends, C a stranger, G a guest
+  await db.query('delete from friendships');
+  await db.query(`insert into friendships (requester_id, addressee_id, status) values ($1, $2, 'accepted')`, [A, B]);
+  await db.query(`update profiles set privacy='friends', show_diary=true where id = any($1)`, [[A, B, C]]);
+  const ended = (await as(A, `select upsert_movie(p_tmdb_id => 90001, p_title => 'Short Ended Show', p_media_type => 'tv', p_number_of_seasons => 2, p_number_of_episodes => 5) id`)).rows[0].id;
+  const running = (await as(A, `select upsert_movie(p_tmdb_id => 90002, p_title => 'Running Show', p_media_type => 'tv', p_number_of_seasons => 1, p_number_of_episodes => 3) id`)).rows[0].id;
+  const film = (await as(A, `select upsert_movie(90003, 'Some Film', null, null, null, null, array['Drama'], 100) id`)).rows[0].id;
+  const set = (u, movie, eps, watched, total, ls, le, status, on = null) => as(u,
+    `select set_episode_progress($1, $2::jsonb, $3, $4, $5, $6, $7, $8) r`, [movie, JSON.stringify(eps), watched, total, ls, le, status, on]).then((x) => x.rows[0].r);
+  const wlRow = async (u, movie) => (await as(u, 'select status from watchlist where user_id=$1 and movie_id=$2', [u, movie])).rows[0] ?? null;
+  const diaryN = async (u, movie) => (await as(u, 'select count(*)::int n from watch_history where user_id=$1 and movie_id=$2', [u, movie])).rows[0].n;
+
+  // ended show: S1 = 3 episodes, S2 = 2 episodes, plus a special S0E1 (not counted)
+  let r = await set(A, ended, [{ s: 1, e: 1 }], true, 5, 2, 2, 'Ended');
+  assert.equal(r.state, 'watching'); assert.equal(r.watched_count, 1);
+  assert.equal((await wlRow(A, ended))?.status, 'currently_watching'); ok('marking an episode puts the series on the watchlist as watching');
+  await as(A, `update watchlist set status='want_to_watch' where user_id=$1 and movie_id=$2`, [A, ended]);
+  r = await set(A, ended, [{ s: 1, e: 2 }, { s: 1, e: 3 }, { s: 0, e: 1 }], true, 5, 2, 2, 'Ended');
+  assert.equal(r.watched_count, 3); assert.equal((await wlRow(A, ended)).status, 'currently_watching'); ok('season batch marks; specials (S0) not counted; want_to_watch → watching');
+  r = await set(A, ended, [{ s: 1, e: 1 }], true, 5, 2, 2, 'Ended');
+  assert.equal(r.watched_count, 3); ok('re-marking an episode is a no-op (unique per episode)');
+  await fails(A, `insert into episode_progress (user_id, tmdb_id, season_number, episode_number) values ($1, 90001, 2, 1)`, [A], 'direct episode insert (RPC only)');
+  await fails(A, `update series_progress set state='completed' where user_id=$1`, [A], 'direct series_progress update (RPC only)');
+  await fails(A, `delete from episode_progress where user_id=$1`, [A], 'direct episode delete (RPC only)');
+  await fails(A, `select set_episode_progress($1, '[{"s":1,"e":0}]'::jsonb)`, [ended], 'episode 0 rejected');
+  await fails(A, `select set_episode_progress($1, '[{"s":"x","e":1}]'::jsonb)`, [ended], 'non-numeric season rejected');
+  await fails(A, `select set_episode_progress($1, '[{"s":1,"e":1}]'::jsonb)`, [film], 'episode tracking on a movie rejected');
+  await fails(null, `select set_episode_progress($1, '[{"s":1,"e":1}]'::jsonb)`, [ended], 'anon cannot track episodes');
+
+  // complete the ended show → one diary entry, off the watchlist
+  r = await set(A, ended, [{ s: 2, e: 1 }, { s: 2, e: 2 }], true, 5, 2, 2, 'Ended', '2026-12-01');
+  assert.equal(r.state, 'completed'); assert.equal(r.logged, true); assert.ok(r.diary_id);
+  assert.equal(await diaryN(A, ended), 1); assert.equal(await wlRow(A, ended), null);
+  const dEntry = (await as(A, 'select watched_on::text d, rating, media_type from watch_history where id=$1', [r.diary_id])).rows[0];
+  assert.deepEqual([dEntry.d, dEntry.rating, dEntry.media_type], ['2026-12-01', null, 'tv']); ok('ended + all aired watched → diary once (date given, no rating, tv) and removed from watchlist');
+  const firstDiary = r.diary_id;
+  r = await set(A, ended, [{ s: 2, e: 2 }], true, 5, 2, 2, 'Ended');
+  assert.equal(r.logged, false); assert.equal(await diaryN(A, ended), 1); ok('completion RPC is idempotent (re-run → no second diary entry)');
+  r = await set(A, ended, [{ s: 2, e: 2 }], false, 5, 2, 2, 'Ended');
+  assert.equal(r.state, 'watching'); assert.equal(await diaryN(A, ended), 1); assert.equal(await wlRow(A, ended), null);
+  ok('unmarking after completion keeps the diary entry and does not re-add to the watchlist');
+  r = await set(A, ended, [{ s: 2, e: 2 }], true, 5, 2, 2, 'Ended');
+  assert.equal(r.state, 'completed'); assert.equal(r.logged, false); assert.equal(r.diary_id, firstDiary); assert.equal(await diaryN(A, ended), 1);
+  ok('re-completing after an unmark → still exactly one diary entry');
+  await as(A, 'delete from watch_history where id=$1', [firstDiary]);
+  r = await set(A, ended, [], false, 5, 2, 2, 'Ended');
+  assert.equal(r.logged, true); assert.equal(await diaryN(A, ended), 1); ok('if the user deleted that diary entry, the next evaluation logs it again (once)');
+  await as(A, 'select log_watch($1)', [ended]);
+  assert.equal(await diaryN(A, ended), 2); ok('manual rewatch logs still work alongside (separate entries)');
+
+  // returning show: caught up keeps it on the watchlist
+  r = await set(A, running, [{ s: 1, e: 1 }, { s: 1, e: 2 }], true, 2, 1, 2, 'Returning Series');
+  assert.equal(r.state, 'caught_up'); assert.equal(r.logged, false); assert.equal(await diaryN(A, running), 0);
+  assert.equal((await wlRow(A, running)).status, 'currently_watching'); ok('returning + all aired watched → caught up, stays on the watchlist, no diary entry');
+  r = await set(A, running, [], false, 3, 1, 3, 'Returning Series');
+  assert.equal(r.state, 'watching'); ok('a new aired episode turns caught-up back into watching (re-evaluate with empty list)');
+  r = await set(A, running, [{ s: 1, e: 4 }], true, 3, 1, 3, 'Returning Series');
+  assert.equal(r.watched_count, 3); assert.equal(r.aired_watched, 2); assert.equal(r.state, 'watching'); ok('an unaired episode does not count toward aired progress');
+  r = await set(A, running, [{ s: 1, e: 3 }], true, 3, 1, 3, 'In Production');
+  assert.equal(r.state, 'caught_up'); ok('In Production counts as still running');
+  r = await set(A, running, [], false, 4, 1, 4, 'Ended');
+  assert.equal(r.state, 'completed'); assert.equal(r.logged, true); assert.equal(await wlRow(A, running), null); ok('show ends after the user caught up → logged on the next evaluation');
+  const untracked = (await as(A, `select upsert_movie(p_tmdb_id => 90004, p_title => 'Untracked', p_media_type => 'tv') id`)).rows[0].id;
+  const none = (await as(A, `select set_episode_progress($1, '[]'::jsonb, false, 1, 1, 1, 'Ended') r`, [untracked])).rows[0].r;
+  assert.equal(none.state, 'not_started'); assert.equal((await as(A, 'select count(*)::int n from series_progress where tmdb_id=90004')).rows[0].n, 0); ok('re-evaluating an untracked show creates nothing');
+
+  // Continue Watching inputs: a movie in progress = watchlist status currently_watching
+  const fw = (await as(A, `select add_to_watchlist($1, 'currently_watching') r`, [film])).rows[0].r;
+  const fin = (await as(A, 'select mark_as_watched(p_watchlist_id => $1) id', [fw.watchlist_id])).rows[0].id;
+  assert.equal((await as(A, 'select watched_on = current_date t from watch_history where id=$1', [fin])).rows[0].t, true); ok('in-progress movie → Mark watched finishes into the diary as today');
+
+  // visibility: episode/series progress + watchlist follow the diary rule
+  const mid90 = (await as(B, `select upsert_movie(p_tmdb_id => 90005, p_title => 'B Show', p_media_type => 'tv') id`)).rows[0].id;
+  await set(B, mid90, [{ s: 1, e: 1 }], true, 10, 1, 10, 'Returning Series');
+  const peek = async (viewer) => (await as(viewer, `select (select count(*) from episode_progress where user_id=$1)::int e, (select count(*) from series_progress where user_id=$1)::int s,
+    (select count(*) from watchlist where user_id=$1)::int w`, [B])).rows[0];
+  assert.deepEqual(await peek(A), { e: 1, s: 1, w: 1 }); ok('friend reads friend\'s watchlist + episode progress (privacy friends)');
+  assert.deepEqual(await peek(C), { e: 0, s: 0, w: 0 }); ok('stranger cannot read a friends-only watchlist / progress');
+  assert.deepEqual(await peek(G), { e: 0, s: 0, w: 0 }); ok('guest cannot read a friends-only watchlist / progress');
+  await as(B, `update profiles set privacy='public' where id=$1`, [B]);
+  assert.deepEqual(await peek(C), { e: 1, s: 1, w: 1 }); ok('public profile: any signed-in user reads watchlist + progress');
+  await as(B, `update profiles set show_diary=false where id=$1`, [B]);
+  assert.deepEqual(await peek(A), { e: 0, s: 0, w: 0 }); ok('"share my diary" off hides watchlist + progress, even from friends');
+  await as(B, `update profiles set show_diary=true, privacy='private' where id=$1`, [B]);
+  assert.deepEqual(await peek(A), { e: 0, s: 0, w: 0 }); assert.deepEqual(await peek(B), { e: 1, s: 1, w: 1 }); ok('private: only the owner reads');
+  await as(B, `update profiles set privacy='friends' where id=$1`, [B]);
+
+  // guests: can track their own episodes; stay invisible even if they flip their privacy to public
+  const gShow = (await as(G, `select upsert_movie(p_tmdb_id => 90006, p_title => 'Guest Show', p_media_type => 'tv') id`)).rows[0].id;
+  r = await set(G, gShow, [{ s: 1, e: 1 }], true, 2, 1, 2, 'Ended');
+  assert.equal(r.state, 'watching'); assert.equal((await as(G, 'select count(*)::int n from episode_progress')).rows[0].n, 1); ok('guest can track episodes on their own account');
+  await as(G, `update profiles set privacy='public', show_diary=true where id=$1`, [G]);
+  assert.equal((await as(A, 'select count(*)::int n from episode_progress where user_id=$1', [G])).rows[0].n, 0);
+  assert.equal((await as(A, 'select count(*)::int n from series_progress where user_id=$1', [G])).rows[0].n, 0); ok('guest progress stays hidden from others even with privacy public');
+
+  const sigs = (await db.query(`select proname, pg_get_function_identity_arguments(p.oid) a from pg_proc p where pronamespace='public'::regnamespace and proname in ('mark_as_watched','log_watch','add_to_watchlist','upsert_movie','set_episode_progress') order by 1`)).rows;
+  assert.equal(sigs.length, 5); ok('one overload each for the existing RPCs + set_episode_progress (no breaking signature change)');
+}
+
 // storage
 await as(A, `insert into storage.objects (bucket_id, name) values ('avatars', $1)`, [`${A}/me.png`]);
 await fails(A, `insert into storage.objects (bucket_id, name) values ('avatars', $1)`, [`${B}/x.png`], 'uploading into another user\'s avatar folder');
@@ -391,6 +492,26 @@ await fails(A, `insert into storage.objects (bucket_id, name) values ('avatars',
     assert.equal(col.is_nullable, 'YES'); ok('watched_on is nullable');
     await db4.exec(readFileSync(p3, 'utf8'));
     assert.deepEqual(await snap(), before); ok('optional-date migration is re-runnable (idempotent)');
+  }
+}
+
+// ── Upgrade path: Phase 3 migration on a database with existing data ──
+{
+  const db5 = new PGlite({ extensions: { citext, pg_trgm } });
+  await db5.exec(STUBS);
+  const p4 = migFiles.find((f) => f.includes('20261206000000'));
+  if (p4 && !process.env.MIG) {
+    for (const f of migFiles.filter((f) => f < p4)) await db5.exec(readFileSync(f, 'utf8'));
+    await db5.query(`insert into auth.users (id, email, raw_user_meta_data) values ($1,'u1@x.io','{"username":"uone"}')`, [A]);
+    await db5.exec(`insert into movies (id, tmdb_id, title, media_type) values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 'Old', 'movie'), ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 6, 'Show', 'tv')`);
+    await db5.exec(`insert into watchlist (user_id, movie_id, status) values ('${A}', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'currently_watching')`);
+    await db5.exec(`insert into watch_history (user_id, movie_id, tmdb_id, title, watched_on, rating) values ('${A}', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 'Old', '2026-01-15', 4.5)`);
+    const snap = async () => (await db5.query(`select (select json_agg(w order by id) from watchlist w) w, (select json_agg(h order by id) from watch_history h) h, (select json_agg(p order by id) from profiles p) p`)).rows[0];
+    const before = await snap();
+    await db5.exec(readFileSync(p4, 'utf8'));
+    assert.deepEqual(await snap(), before); ok('phase 3 migration leaves existing watchlist / diary / profiles untouched');
+    await db5.exec(readFileSync(p4, 'utf8'));
+    assert.deepEqual(await snap(), before); ok('phase 3 migration is re-runnable (idempotent)');
   }
 }
 
